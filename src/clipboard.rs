@@ -3,9 +3,13 @@
 //! On Windows this uses the same clipboard formats as Explorer (`CF_HDROP`
 //! plus `Preferred DropEffect`), so files can be copied between `DirFleet` and
 //! Explorer in both directions. On macOS it uses file URLs on the general
-//! pasteboard, as Finder does. Elsewhere an in-process clipboard is used, and
+//! pasteboard, as Finder does. On Linux Wayland it uses `wl-copy` / `wl-paste`
+//! (`text/uri-list`, `x-special/gnome-copied-files`, and KDE cut selection)
+//! with an in-process fallback. Elsewhere an in-process clipboard is used, and
 //! the paths are also put on the text clipboard as a `text/uri-list`.
 
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -29,7 +33,11 @@ pub fn write_files(paths: &[PathBuf], mode: Mode) -> Result<(), String> {
     {
         macos::write_files(paths, mode)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::write_files(paths, mode)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         fallback::write_files(paths, mode);
         Ok(())
@@ -46,7 +54,11 @@ pub fn read_files() -> Option<(Vec<PathBuf>, Mode)> {
     {
         macos::read_files()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::read_files()
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         fallback::read_files()
     }
@@ -62,13 +74,17 @@ pub fn sequence_number() -> u64 {
     {
         macos::sequence_number()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        linux::sequence_number()
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         fallback::sequence_number()
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, unix)))]
 mod fallback {
     use super::Mode;
     use std::path::PathBuf;
