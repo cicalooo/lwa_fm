@@ -13,7 +13,7 @@ use lucide_icons::Icon;
 const GRAPHITE_METRICS: Metrics = Metrics {
     card_radius: 8,
     overlay_radius: 8,
-    control_height: 26.0,
+    control_height: 28.0,
     interact_height: 24.0,
     nav_row_height: 24.0,
     caption: 11.0,

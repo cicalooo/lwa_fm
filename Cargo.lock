@@ -3357,6 +3357,8 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "walkdir",
+ "wayland-backend",
+ "wayland-client",
  "wgpu",
  "windows 0.59.0",
  "winresource",

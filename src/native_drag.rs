@@ -13,8 +13,19 @@
 use std::path::PathBuf;
 
 /// Whether this system can drag files out of the window.
-pub const fn is_supported() -> bool {
-    cfg!(any(windows, target_os = "macos"))
+#[cfg_attr(
+    not(all(unix, not(target_os = "macos"))),
+    allow(clippy::missing_const_for_fn)
+)]
+pub fn is_supported() -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::wayland_dnd::is_available()
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        cfg!(any(windows, target_os = "macos"))
+    }
 }
 
 /// Starts an OS drag of `paths` from the focused window, offering copy and
@@ -171,7 +182,16 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(unix, not(target_os = "macos")))]
+mod platform {
+    use std::path::PathBuf;
+
+    pub fn start(paths: &[PathBuf]) -> anyhow::Result<()> {
+        crate::wayland_dnd::start_drag(paths)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", all(unix, not(target_os = "macos")))))]
 mod platform {
     use std::path::PathBuf;
 

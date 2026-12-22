@@ -673,6 +673,15 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         ui::install_theme(&cc.egui_ctx);
         crate::watcher::set_repaint_context(&cc.egui_ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use raw_window_handle::HasDisplayHandle as _;
+            if let Ok(handle) = cc.display_handle()
+                && let raw_window_handle::RawDisplayHandle::Wayland(wl) = handle.as_raw()
+            {
+                crate::wayland_dnd::init(wl.display.as_ptr(), cc.egui_ctx.clone());
+            }
+        }
 
         #[cfg(debug_assertions)]
         cc.egui_ctx.global_style_mut(|style| {

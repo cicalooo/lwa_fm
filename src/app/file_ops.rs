@@ -831,7 +831,14 @@ impl App {
                 data.insert_temp(external_hover_id(), ExternalHover { pos, moving: false });
             });
         }
-        if !dropped.is_empty() {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if !hovering && let Some(hover) = crate::wayland_dnd::hover_state() {
+            ctx.data_mut(|data| {
+                data.insert_temp(external_hover_id(), hover);
+            });
+        }
+        let has_dropped = !dropped.is_empty();
+        if has_dropped {
             let pos = ctx
                 .pointer_latest_pos()
                 .unwrap_or_else(|| ctx.content_rect().center());
@@ -844,6 +851,12 @@ impl App {
                         moving: false,
                     },
                 );
+            });
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if !has_dropped && let Some(drop) = crate::wayland_dnd::take_next_drop() {
+            ctx.data_mut(|data| {
+                data.insert_temp(pending_external_drop_id(), drop);
             });
         }
     }

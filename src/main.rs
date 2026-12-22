@@ -25,6 +25,8 @@ mod plugins;
 #[cfg(feature = "profiling")]
 mod profiler;
 mod watcher;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wayland_dnd;
 mod widgets;
 #[cfg(windows)]
 mod windows_tools;
