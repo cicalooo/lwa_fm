@@ -52,6 +52,31 @@ pub fn fit_to_window<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Applies compact desktop menu spacing and caps height to the window.
+pub fn compact_menu<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing = egui::vec2(6.0, 1.0);
+        spacing.button_padding = egui::vec2(8.0, 2.0);
+        spacing.interact_size.y = 22.0;
+        spacing.menu_margin = egui::Margin::same(4);
+        fit_to_window(ui, content)
+    })
+    .inner
+}
+
+/// A compact 5px-tall hairline separator for dense menus.
+pub fn separator(ui: &mut Ui) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::empty());
+    let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        egui::Stroke::new(1.0, color),
+    );
+}
+
 /// The ways to open a folder somewhere other than the current tab.
 pub fn open_folder_items(ui: &mut Ui, path: &Path, labels: [&str; 3]) {
     let [tab, window, terminal] = labels;
@@ -86,31 +111,41 @@ pub fn favorite_toggle(ui: &mut Ui, path: &Path, favorites: &Locations) {
 /// Actions on a folder. `open` adds "Open" for places where clicking the
 /// folder is not already the obvious way to open it.
 pub fn folder_actions(ui: &mut Ui, path: &Path, favorites: &Locations, open: bool) {
+    folder_actions_ex(ui, path, favorites, open, true);
+}
+
+/// Like [`folder_actions`], letting the background menu omit a duplicate
+/// "Paste into folder" entry right below "Paste".
+pub fn folder_actions_ex(
+    ui: &mut Ui,
+    path: &Path,
+    favorites: &Locations,
+    open: bool,
+    include_paste: bool,
+) {
     if open && ui.button("Open").clicked() {
         if let Some(action) = ActionToPerform::path_from_str(path.to_string_lossy(), false) {
             action.schedule();
         }
         ui.close();
     }
-    open_folder_items(
-        ui,
-        path,
-        ["Open in new tab", "Open in new window", "Open in terminal"],
-    );
-    if ui.button(system_file_manager_label()).clicked() {
-        // Opening a package would launch it; show it in Finder instead.
-        if crate::fs_enum::is_package(path) {
-            #[cfg(target_os = "macos")]
-            if let Err(error) = crate::shell::display_in_explorer(path) {
-                crate::toast!(Error, "{error}");
+    ui.menu_button("Open in", |ui| {
+        open_folder_items(ui, path, ["New tab", "New window", "Terminal"]);
+        if ui.button(system_file_manager_label()).clicked() {
+            // Opening a package would launch it; show it in Finder instead.
+            if crate::fs_enum::is_package(path) {
+                #[cfg(target_os = "macos")]
+                if let Err(error) = crate::shell::display_in_explorer(path) {
+                    crate::toast!(Error, "{error}");
+                }
+            } else {
+                ActionToPerform::SystemOpen(path.to_string_lossy().into_owned().into()).schedule();
             }
-        } else {
-            ActionToPerform::SystemOpen(path.to_string_lossy().into_owned().into()).schedule();
+            ui.close();
         }
-        ui.close();
-    }
-    ui.separator();
-    if ui.button("Paste into folder").clicked() {
+    });
+    separator(ui);
+    if include_paste && ui.button("Paste into folder").clicked() {
         ActionToPerform::PasteInto(path.to_path_buf()).schedule();
         ui.close();
     }
@@ -118,11 +153,11 @@ pub fn folder_actions(ui: &mut Ui, path: &Path, favorites: &Locations, open: boo
         ui.ctx().copy_text(path.display().to_string());
         ui.close();
     }
-    ui.separator();
+    separator(ui);
     favorite_toggle(ui, path, favorites);
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
-        ui.separator();
+        separator(ui);
         if ui.button(properties_label()).clicked() {
             crate::shell::open_properties(path);
             ui.close();

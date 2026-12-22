@@ -49,17 +49,19 @@ impl Locations {
                 std::path::Path::new(location.path.as_ref()),
             );
             response.context_menu(|ui| {
-                let favorites = if removable {
-                    self.clone()
-                } else {
-                    ui.data_get_persisted::<Self>().unwrap_or_default()
-                };
-                crate::app::menus::folder_actions(
-                    ui,
-                    std::path::Path::new(location.path.as_ref()),
-                    &favorites,
-                    true,
-                );
+                crate::app::menus::compact_menu(ui, |ui| {
+                    let favorites = if removable {
+                        self.clone()
+                    } else {
+                        ui.data_get_persisted::<Self>().unwrap_or_default()
+                    };
+                    crate::app::menus::folder_actions(
+                        ui,
+                        std::path::Path::new(location.path.as_ref()),
+                        &favorites,
+                        true,
+                    );
+                });
             });
         }
     }

@@ -133,7 +133,7 @@ impl EntryMenu<'_, '_> {
     fn system_section(&self, ui: &mut Ui) {
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self.single {
-            ui.separator();
+            crate::app::menus::separator(ui);
             if ui.button(crate::app::menus::properties_label()).clicked() {
                 crate::shell::open_properties(self.entry.get_path());
                 ui.close();
@@ -142,7 +142,7 @@ impl EntryMenu<'_, '_> {
         #[cfg(windows)]
         if shares_parent(self.paths) {
             if !self.single {
-                ui.separator();
+                crate::app::menus::separator(ui);
             }
             if ui.button("Windows context menu").clicked() {
                 ActionToPerform::ShowSystemContextMenu(self.paths.to_vec()).schedule();
@@ -211,11 +211,11 @@ impl MyTabViewer<'_> {
                 }
                 let plugin_targets = crate::plugins::host_targets(entries.into_iter());
 
-                crate::app::menus::fit_to_window(ui, |ui| {
+                crate::app::menus::compact_menu(ui, |ui| {
                     menu.open_section(ui);
-                    ui.separator();
+                    crate::app::menus::separator(ui);
                     menu.clipboard_section(ui);
-                    ui.separator();
+                    crate::app::menus::separator(ui);
                     menu.organize_section(ui, &targets, favorites);
                     crate::plugins::menu_items(ui, &plugin_targets, current.as_deref(), true);
                     menu.system_section(ui);
@@ -243,48 +243,54 @@ impl MyTabViewer<'_> {
         favorites: &Locations,
     ) {
         response.context_menu(|ui| {
-            ui.menu_button("View", |ui| {
-                keymap::menu_toggle(ui, Command::ViewList, tab.display_type == DisplayType::List);
-                keymap::menu_toggle(
-                    ui,
-                    Command::ViewGrid,
-                    tab.display_type == DisplayType::Icons,
-                );
-            });
-            sort_submenu(ui, tab);
-            keymap::menu_toggle(ui, Command::ToggleHidden, tab.show_hidden);
-            keymap::menu_button(ui, Command::Refresh);
-            ui.separator();
-            if tab.current_path.is_trash() {
-                if ui
-                    .button(format!("Empty {}…", crate::fileops::trash_bin::LABEL))
-                    .clicked()
-                {
-                    ActionToPerform::ConfirmEmptyTrash.schedule();
-                    ui.close();
-                }
-                return;
-            }
-            keymap::menu_button(ui, Command::Paste);
-            ui.add_enabled_ui(tab.current_path.single_path().is_some(), |ui| {
-                ui.menu_button("New", |ui| {
-                    keymap::menu_button(ui, Command::NewFolder);
-                    if ui.button("Text document").clicked() {
-                        if let Some(parent) = tab.current_path.single_path() {
-                            ActionToPerform::FileOp(crate::fileops::FileOp::NewFile { parent })
-                                .schedule();
-                        }
+            crate::app::menus::compact_menu(ui, |ui| {
+                ui.menu_button("View", |ui| {
+                    keymap::menu_toggle(
+                        ui,
+                        Command::ViewList,
+                        tab.display_type == DisplayType::List,
+                    );
+                    keymap::menu_toggle(
+                        ui,
+                        Command::ViewGrid,
+                        tab.display_type == DisplayType::Icons,
+                    );
+                });
+                sort_submenu(ui, tab);
+                keymap::menu_toggle(ui, Command::ToggleHidden, tab.show_hidden);
+                keymap::menu_button(ui, Command::Refresh);
+                crate::app::menus::separator(ui);
+                if tab.current_path.is_trash() {
+                    if ui
+                        .button(format!("Empty {}…", crate::fileops::trash_bin::LABEL))
+                        .clicked()
+                    {
+                        ActionToPerform::ConfirmEmptyTrash.schedule();
                         ui.close();
                     }
+                    return;
+                }
+                keymap::menu_button(ui, Command::Paste);
+                ui.add_enabled_ui(tab.current_path.single_path().is_some(), |ui| {
+                    ui.menu_button("New", |ui| {
+                        keymap::menu_button(ui, Command::NewFolder);
+                        if ui.button("Text document").clicked() {
+                            if let Some(parent) = tab.current_path.single_path() {
+                                ActionToPerform::FileOp(crate::fileops::FileOp::NewFile { parent })
+                                    .schedule();
+                            }
+                            ui.close();
+                        }
+                    });
                 });
+                keymap::menu_button(ui, Command::Undo);
+                let Some(path) = tab.current_path.single_path() else {
+                    return;
+                };
+                crate::plugins::menu_items(ui, &[], Some(&path), false);
+                crate::app::menus::separator(ui);
+                crate::app::menus::folder_actions_ex(ui, &path, favorites, false, false);
             });
-            keymap::menu_button(ui, Command::Undo);
-            let Some(path) = tab.current_path.single_path() else {
-                return;
-            };
-            crate::plugins::menu_items(ui, &[], Some(&path), false);
-            ui.separator();
-            crate::app::menus::folder_actions(ui, &path, favorites, false);
         });
     }
 
@@ -295,7 +301,7 @@ impl MyTabViewer<'_> {
             ui.close();
         }
         keymap::menu_button(ui, Command::DeletePermanently);
-        ui.separator();
+        crate::app::menus::separator(ui);
         if ui
             .button(format!("Empty {}…", crate::fileops::trash_bin::LABEL))
             .clicked()
@@ -400,7 +406,7 @@ impl MyTabViewer<'_> {
 }
 
 fn transfer_menu(ui: &mut Ui, targets: &[PathBuf], paths: &[PathBuf], moving: bool) {
-    crate::app::menus::fit_to_window(ui, |ui| {
+    crate::app::menus::compact_menu(ui, |ui| {
         if ui.button("Choose folder…").clicked() {
             ActionToPerform::ChooseTransferTarget {
                 srcs: paths.to_vec(),
@@ -410,7 +416,7 @@ fn transfer_menu(ui: &mut Ui, targets: &[PathBuf], paths: &[PathBuf], moving: bo
             ui.close();
         }
         if !targets.is_empty() {
-            ui.separator();
+            crate::app::menus::separator(ui);
         }
         for target in targets {
             let name = target.file_name().map_or_else(

@@ -207,7 +207,7 @@ impl App {
             )
             .show(root, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.spacing_mut().item_spacing.x = 4.0;
                     let Some(tab) = self.tabs.get_current_tab() else {
                         return;
                     };
@@ -535,7 +535,7 @@ impl App {
                             .palette(ctx.global_style().visuals.dark_mode)
                             .toolbar_bg,
                     )
-                    .inner_margin(egui::Margin::symmetric(12, 4)),
+                    .inner_margin(egui::Margin::symmetric(8, 3)),
             )
             .show(root, |ui| {
                 ui.horizontal(|ui| {
@@ -717,19 +717,15 @@ fn more_menu(ui: &mut Ui, tab: &TabData, more: MoreMenu<'_>) {
     ui::icon_menu_button(ui, Icon::Ellipsis, "More actions", |ui| {
         if with_view {
             view_menu_items(ui, tab, split);
-            ui.separator();
+            crate::app::menus::separator(ui);
         }
         keymap::menu_toggle(ui, Command::ToggleSidebar, sidebar);
         keymap::menu_toggle(ui, Command::ToggleInspector, inspector);
-        ui.separator();
-        let mut hidden = ui
+        crate::app::menus::separator(ui);
+        let hidden = ui
             .data_get_path_or_persisted::<DirectoryShowHidden>(&tab.current_path)
             .data;
-        if ui.checkbox(&mut hidden.0, "Show hidden files").changed() {
-            ui.data_set_path(&tab.current_path, hidden);
-            TabAction::RequestFilesRefresh.schedule_tab(tab.id);
-            ActionToPerform::ViewSettingsChanged(DataSource::Local).schedule();
-        }
+        keymap::menu_toggle(ui, Command::ToggleHidden, hidden.0);
         if tab.current_path.single_path().is_some() {
             keymap::menu_button(ui, Command::OpenInTerminal);
         }
@@ -748,7 +744,7 @@ fn more_menu(ui: &mut Ui, tab: &TabData, more: MoreMenu<'_>) {
             &redo.map_or_else(|| "Redo".to_owned(), |l| format!("Redo {l}")),
             redo.is_some(),
         );
-        ui.separator();
+        crate::app::menus::separator(ui);
         keymap::menu_button(ui, Command::Settings);
         keymap::menu_button(ui, Command::Palette);
         keymap::menu_button(ui, Command::ShortcutHelp);

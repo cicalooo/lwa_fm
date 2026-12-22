@@ -1146,43 +1146,45 @@ impl TabViewer for MyTabViewer<'_> {
 
     fn context_menu(&mut self, ui: &mut Ui, tab: &mut Self::Tab, path: egui_dock::NodePath) {
         let id = *tab;
-        if ui.button("New tab").clicked() {
-            self.tab_requests.add.push((path, None));
-            ui.close();
-        }
-        if ui.button("Duplicate tab").clicked() {
-            let folder = self
-                .tabs
-                .get(&id)
-                .and_then(|tab| tab.current_path.single_path());
-            self.tab_requests.add.push((path, folder));
-            ui.close();
-        }
-        if ui
-            .add_enabled(self.has_other_tabs, egui::Button::new("Move to new window"))
-            .clicked()
-        {
-            self.tab_requests.to_new_window = Some(id);
-            ui.close();
-        }
-        ui.separator();
-        ui.add_enabled_ui(self.closeable, |ui| {
-            if ui.button("Close tab").clicked() {
-                self.tab_requests.close.push(id);
+        crate::app::menus::compact_menu(ui, |ui| {
+            if ui.button("New tab").clicked() {
+                self.tab_requests.add.push((path, None));
                 ui.close();
             }
-            if ui.button("Close other tabs").clicked() {
-                self.tab_requests.close_others = Some(id);
+            if ui.button("Duplicate tab").clicked() {
+                let folder = self
+                    .tabs
+                    .get(&id)
+                    .and_then(|tab| tab.current_path.single_path());
+                self.tab_requests.add.push((path, folder));
+                ui.close();
+            }
+            if ui
+                .add_enabled(self.has_other_tabs, egui::Button::new("Move to new window"))
+                .clicked()
+            {
+                self.tab_requests.to_new_window = Some(id);
+                ui.close();
+            }
+            crate::app::menus::separator(ui);
+            ui.add_enabled_ui(self.closeable, |ui| {
+                if ui.button("Close tab").clicked() {
+                    self.tab_requests.close.push(id);
+                    ui.close();
+                }
+                if ui.button("Close other tabs").clicked() {
+                    self.tab_requests.close_others = Some(id);
+                    ui.close();
+                }
+            });
+            if ui.button("Reopen closed tab").clicked() {
+                crate::app::commands::ActionToPerform::RunCommand(
+                    crate::app::keymap::Command::ReopenClosedTab,
+                )
+                .schedule();
                 ui.close();
             }
         });
-        if ui.button("Reopen closed tab").clicked() {
-            crate::app::commands::ActionToPerform::RunCommand(
-                crate::app::keymap::Command::ReopenClosedTab,
-            )
-            .schedule();
-            ui.close();
-        }
     }
 
     fn id(&mut self, tab: &mut Self::Tab) -> Id {

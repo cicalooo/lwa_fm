@@ -10,7 +10,7 @@ pub const NAME_MIN_WIDTH: f32 = 140.0;
 pub const COLUMN_MIN_WIDTH: f32 = 56.0;
 pub const COLUMN_MAX_WIDTH: f32 = 600.0;
 /// Horizontal padding inside every cell, header included.
-pub const CELL_PADDING: f32 = 10.0;
+pub const CELL_PADDING: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Column {

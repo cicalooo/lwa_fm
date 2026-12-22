@@ -11,14 +11,15 @@ use lucide_icons::Icon;
 
 /// The toolkit's sizes, kept dense for a file manager.
 const GRAPHITE_METRICS: Metrics = Metrics {
-    card_radius: 10,
-    overlay_radius: 10,
-    control_height: 28.0,
-    interact_height: 28.0,
-    nav_row_height: 28.0,
+    card_radius: 8,
+    overlay_radius: 8,
+    control_height: 26.0,
+    interact_height: 24.0,
+    nav_row_height: 24.0,
     caption: 11.0,
-    card_padding: 12,
-    row_height: 28.0,
+    card_padding: 10,
+    row_height: 24.0,
+    toolbar_margin: 4,
     ..Metrics::GRAPHITE
 };
 const FLUENT_METRICS: Metrics = Metrics {
@@ -49,8 +50,10 @@ fn adjust_style(ctx: &Context) {
         return;
     }
     ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = Vec2::new(8.0, 4.0);
-        style.spacing.button_padding = Vec2::new(8.0, 4.0);
+        style.spacing.item_spacing = Vec2::new(6.0, 3.0);
+        style.spacing.button_padding = Vec2::new(7.0, 3.0);
+        style.spacing.menu_margin = egui::Margin::same(4);
+        style.spacing.window_margin = egui::Margin::same(10);
         let palette = theme.palette(style.visuals.dark_mode);
         // Without it, selected controls draw accent text on an accent fill.
         style.visuals.override_text_color = Some(palette.text);
@@ -116,33 +119,35 @@ pub fn icon_menu_button(
     add_contents: impl FnOnce(&mut Ui),
 ) -> Response {
     let response = icon_button_named(ui, icon, name, name, false);
-    egui::Popup::menu(&response).show(add_contents);
+    egui::Popup::menu(&response).show(|ui| {
+        crate::app::menus::compact_menu(ui, add_contents);
+    });
     response
 }
 /// The frame of a dialog: a popup with room around its contents.
 pub fn dialog_frame(ctx: &Context) -> Frame {
-    Frame::popup(&ctx.global_style()).inner_margin(20)
+    Frame::popup(&ctx.global_style()).inner_margin(14)
 }
 
 pub fn card(ui: &Ui) -> Frame {
     card_frame(ui)
 }
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(12.0);
+    ui.add_space(8.0);
     ui.label(
         RichText::new(title.to_uppercase())
             .small()
             .strong()
             .color(Palette::of(ui).text_weak),
     );
-    ui.add_space(4.0);
+    ui.add_space(3.0);
 }
 /// A [`section`] heading that can be clicked to collapse the rows below it
 /// and dragged to reorder; the chevron shows whether it is collapsed.
 pub fn section_header(ui: &mut Ui, title: &str, collapsed: bool) -> Response {
-    ui.add_space(8.0);
+    ui.add_space(5.0);
     let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), 22.0),
+        Vec2::new(ui.available_width(), 20.0),
         egui::Sense::click_and_drag(),
     );
     response
@@ -179,7 +184,7 @@ pub fn section_header(ui: &mut Ui, title: &str, collapsed: bool) -> Response {
         FontId::new(12.0, egui::FontFamily::Name("lucide".into())),
         color,
     );
-    ui.add_space(2.0);
+    ui.add_space(1.0);
     response
 }
 pub fn badge(ui: &mut Ui, text: &str) {
@@ -255,7 +260,7 @@ pub fn control_height(ui: &Ui) -> f32 {
 }
 /// The top bar's padding; tighter around Fluent's taller controls.
 pub fn toolbar_margin(ui: &Ui) -> egui::Margin {
-    egui::Margin::symmetric(12, Metrics::of(ui).toolbar_margin)
+    egui::Margin::symmetric(8, Metrics::of(ui).toolbar_margin)
 }
 pub fn control_radius(ui: &Ui) -> u8 {
     Metrics::of(ui).control_radius

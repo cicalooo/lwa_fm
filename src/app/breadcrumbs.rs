@@ -246,10 +246,12 @@ fn crumb_button(ui: &mut Ui, crumb: &Crumb, job: LayoutJob) -> Response {
         path: crumb.path.clone(),
     };
     response.context_menu(|ui| {
-        super::top_bottom::breadcrumb_menu_entry(ui, &part);
-        ui.separator();
-        let favorites = ui.data_get_persisted::<Locations>().unwrap_or_default();
-        super::menus::folder_actions(ui, Path::new(&part.path), &favorites, false);
+        super::menus::compact_menu(ui, |ui| {
+            super::top_bottom::breadcrumb_menu_entry(ui, &part);
+            super::menus::separator(ui);
+            let favorites = ui.data_get_persisted::<Locations>().unwrap_or_default();
+            super::menus::folder_actions(ui, Path::new(&part.path), &favorites, false);
+        });
     });
     response
 }

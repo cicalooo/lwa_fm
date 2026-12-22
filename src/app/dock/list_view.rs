@@ -99,7 +99,7 @@ impl MyTabViewer<'_> {
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
         };
-        let row_height = crate::app::ui::control_height(ui);
+        let row_height = egui_mev_theme::Metrics::of(ui).row_height;
         let mut columns: ListColumns = ui.data_get_persisted().unwrap_or_default();
         let layout = columns.layout(ui.available_width(), with_folder);
         let last_column = layout.len() - 1;

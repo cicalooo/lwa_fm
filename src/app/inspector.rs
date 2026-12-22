@@ -46,7 +46,7 @@ impl App {
                     return;
                 };
                 if view.paths.is_empty() {
-                    ui.add_space(24.0);
+                    ui.add_space(12.0);
                     ui.weak("Select a file to see its preview and details.");
                     return;
                 }
@@ -58,7 +58,7 @@ impl App {
                 let Some(entry) = view.entry else {
                     return;
                 };
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 let width = ui.available_width();
                 ui::card(ui).show(ui, |ui| {
                     let target = Vec2::splat((width - 24.0).clamp(96.0, 300.0));
@@ -97,7 +97,7 @@ impl App {
                         detail(ui, "Opened here", &format!("{} {times}", record.count));
                     }
                 });
-                ui.add_space(12.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if ui.button("Open").clicked() {
                         if entry.is_file() {

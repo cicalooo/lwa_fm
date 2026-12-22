@@ -137,30 +137,32 @@ impl App {
             change = Some(SectionChange::Move(dragged.0, section));
         }
         response.context_menu(|ui| {
-            let label = if collapsed { "Expand" } else { "Collapse" };
-            if ui.button(label).clicked() {
-                change = Some(SectionChange::Toggle(section));
-            }
-            ui.separator();
-            if ui
-                .add_enabled(index > 0, egui::Button::new("Move up"))
-                .clicked()
-            {
-                change = Some(SectionChange::Move(section, shown[index - 1]));
-            }
-            if ui
-                .add_enabled(index + 1 < shown.len(), egui::Button::new("Move down"))
-                .clicked()
-            {
-                change = Some(SectionChange::Move(section, shown[index + 1]));
-            }
-            ui.separator();
-            if ui.button("Collapse all").clicked() {
-                change = Some(SectionChange::CollapseAll(true));
-            }
-            if ui.button("Expand all").clicked() {
-                change = Some(SectionChange::CollapseAll(false));
-            }
+            crate::app::menus::compact_menu(ui, |ui| {
+                let label = if collapsed { "Expand" } else { "Collapse" };
+                if ui.button(label).clicked() {
+                    change = Some(SectionChange::Toggle(section));
+                }
+                crate::app::menus::separator(ui);
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("Move up"))
+                    .clicked()
+                {
+                    change = Some(SectionChange::Move(section, shown[index - 1]));
+                }
+                if ui
+                    .add_enabled(index + 1 < shown.len(), egui::Button::new("Move down"))
+                    .clicked()
+                {
+                    change = Some(SectionChange::Move(section, shown[index + 1]));
+                }
+                crate::app::menus::separator(ui);
+                if ui.button("Collapse all").clicked() {
+                    change = Some(SectionChange::CollapseAll(true));
+                }
+                if ui.button("Expand all").clicked() {
+                    change = Some(SectionChange::CollapseAll(false));
+                }
+            });
         });
         change
     }
@@ -176,8 +178,8 @@ impl App {
             return;
         }
         let panel = egui::Panel::left("leftPanel")
-            .default_size(self.settings.sidebar_width.clamp(160.0, 280.0))
-            .size_range(160.0..=280.0)
+            .default_size(self.settings.sidebar_width.clamp(150.0, 280.0))
+            .size_range(150.0..=280.0)
             .resizable(true)
             .frame(
                 egui::Frame::new()
@@ -186,10 +188,10 @@ impl App {
                             .palette(ctx.global_style().visuals.dark_mode)
                             .sidebar_bg,
                     )
-                    .inner_margin(8),
+                    .inner_margin(6),
             )
             .show(root, |ui| self.locations_ui(ui));
-        self.settings.sidebar_width = panel.response.rect.width().clamp(160.0, 280.0);
+        self.settings.sidebar_width = panel.response.rect.width().clamp(150.0, 280.0);
     }
 
     /// The last few folders opened, other than the active one; empty when
@@ -231,7 +233,9 @@ impl App {
             }
             crate::app::file_ops::folder_drop_target(ui, &response, folder);
             response.context_menu(|ui| {
-                super::menus::folder_actions(ui, folder, favorites, true);
+                crate::app::menus::compact_menu(ui, |ui| {
+                    super::menus::folder_actions(ui, folder, favorites, true);
+                });
             });
         }
     }

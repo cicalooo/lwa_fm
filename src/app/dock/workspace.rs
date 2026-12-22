@@ -757,7 +757,7 @@ impl Workspace {
         style.tab.tab_body.stroke = egui::Stroke::NONE;
         style.tab.tab_body.bg_fill = ui.visuals.panel_fill;
         style.tab_bar.height = if tabs_amount > 1 {
-            ui.spacing.interact_size.y.max(30.0)
+            ui.spacing.interact_size.y.max(26.0)
         } else {
             0.0
         };

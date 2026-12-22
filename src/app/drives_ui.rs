@@ -361,19 +361,22 @@ impl App {
             }
             super::file_ops::folder_drop_target(ui, &response, mount);
             response.context_menu(|ui| {
-                super::menus::folder_actions(ui, mount, favorites, true);
-                if drive.ejectable() {
-                    ui.separator();
-                    let button = ui.add_enabled(!ejecting, egui::Button::new(drive.eject_label()));
-                    if button.clicked() {
-                        ActionToPerform::EjectDrive {
-                            mount: drive.mount.clone(),
-                            force: false,
+                crate::app::menus::compact_menu(ui, |ui| {
+                    super::menus::folder_actions(ui, mount, favorites, true);
+                    if drive.ejectable() {
+                        super::menus::separator(ui);
+                        let button =
+                            ui.add_enabled(!ejecting, egui::Button::new(drive.eject_label()));
+                        if button.clicked() {
+                            ActionToPerform::EjectDrive {
+                                mount: drive.mount.clone(),
+                                force: false,
+                            }
+                            .schedule();
+                            ui.close();
                         }
-                        .schedule();
-                        ui.close();
                     }
-                }
+                });
             });
         }
     }

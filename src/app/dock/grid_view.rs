@@ -16,9 +16,9 @@ use egui::Ui;
 use egui::Vec2;
 
 /// Space between the preview and the name.
-const PREVIEW_NAME_GAP: f32 = 4.0;
+const PREVIEW_NAME_GAP: f32 = 3.0;
 /// Space between tiles, both ways.
-const TILE_GAP: f32 = 8.0;
+const TILE_GAP: f32 = 6.0;
 /// How much wider than its [`IconSize::tile_width`] a tile may grow to fill
 /// the row; past that the row keeps its leftover space on the right.
 const MAX_TILE_STRETCH: f32 = 1.3;
