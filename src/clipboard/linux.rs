@@ -61,10 +61,7 @@ pub fn read_files() -> Option<(Vec<PathBuf>, Mode)> {
     {
         return Some(found);
     }
-    FILES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    FILES.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
 pub fn sequence_number() -> u64 {
@@ -82,7 +79,11 @@ fn wl_paste(args: &[&str]) -> Option<String> {
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    output.status.success().then_some(output.stdout).and_then(|bytes| String::from_utf8(bytes).ok())
+    output
+        .status
+        .success()
+        .then_some(output.stdout)
+        .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
 fn read_wayland_files() -> Option<(Vec<PathBuf>, Mode)> {

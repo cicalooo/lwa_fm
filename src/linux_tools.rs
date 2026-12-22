@@ -179,11 +179,7 @@ pub fn system_accent() -> Option<Color32> {
 }
 
 fn parse_portal_accent(output: &str) -> Option<Color32> {
-    let inner = output
-        .split_once("<<(")?
-        .1
-        .split_once(")>>")?
-        .0;
+    let inner = output.split_once("<<(")?.1.split_once(")>>")?.0;
     let mut parts = inner.split(',').map(|part| part.trim().parse::<f64>().ok());
     let channel = |value: Option<f64>| -> Option<u8> {
         let v = value?;
@@ -199,7 +195,9 @@ fn parse_portal_accent(output: &str) -> Option<Color32> {
 }
 
 fn read_kdeglobals() -> Option<String> {
-    let path = directories::BaseDirs::new()?.config_dir().join("kdeglobals");
+    let path = directories::BaseDirs::new()?
+        .config_dir()
+        .join("kdeglobals");
     std::fs::read_to_string(path).ok()
 }
 
