@@ -40,6 +40,7 @@ impl EntryType {
 
     /// The type of a directory at `path`, telling packages apart.
     #[must_use]
+    #[cfg_attr(not(target_os = "macos"), allow(clippy::missing_const_for_fn))]
     pub fn of_dir(path: &Path) -> Self {
         if crate::fs_enum::is_package(path) {
             Self::Package

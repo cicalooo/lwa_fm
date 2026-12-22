@@ -78,7 +78,6 @@ crossbeam = "0.8"
 egui_dock = { git = "https://github.com/crumblingstatue/egui_dock.git", rev = "4bd1dcd90c7a71ed3bf38159f49a2992fa653c2c", features = ["serde"] }
 trash = "5.2"
 arboard = "3.4.1"
-embed_plist = "1.2"
 rayon = "1.10"
 bincode = "=2.0.1"
 egui_taffy = "=0.15.0"
@@ -132,20 +131,19 @@ windows = { version = "0.59", features = [
     "Win32_NetworkManagement_WNet",
     "Wdk_Storage_FileSystem",
 ] }
+systemicons = { git = "https://github.com/Leinnan/systemicons.git" }
 
 # Drag files out to other apps (Windows uses the shell directly); objc2 for
 # the pasteboard and open panel (`src/macos_tools.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 drag = "=2.1.1"
+embed_plist = "1.2"
 wgpu = { version = "30", default-features = false, features = ["metal"] }
 egui-wgpu = { version = "=0.37.0", default-features = false, features = ["macos-window-resize-jitter-fix"] }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 libc = "0.2"
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-systemicons = { git = "https://github.com/Leinnan/systemicons.git" }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 wgpu = { version = "30", default-features = false, features = ["vulkan", "gles"] }

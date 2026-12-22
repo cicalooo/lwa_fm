@@ -1446,14 +1446,15 @@ impl AssetManager {
     /// [`Self::picker_close`].
     pub fn picker_open(&mut self, entry: &EntryRef<'_>, current: Option<Duration>) {
         self.picker_close();
+        let path = crate::helper::canonical_form(&entry.get_path());
         self.picker = Some(PickerSession {
-            path: entry.get_path(),
             key_base: format!(
                 "{}#{}:{}",
-                entry.full_path_string(),
+                path.display(),
                 entry.meta.source_revision,
                 entry.meta.size
             ),
+            path,
             revision: entry.meta.source_revision,
             size: entry.meta.size,
             current,
@@ -2806,42 +2807,158 @@ fn load_system_icon_image(lookup_arg: &str, icon_size: IconSize) -> Option<Decod
         {
             return Some(deterministic_test_document_icon(lookup_arg, icon_size));
         }
-        // The Windows shell/GDI extraction used by `systemicons` is not reliably
-        // re-entrant. Serializing this short call prevents corrupt/alternate
-        // generic icons when several quick workers request extensions together.
-        static SYSTEM_ICON_EXTRACTION: std::sync::LazyLock<Mutex<()>> =
-            std::sync::LazyLock::new(|| Mutex::new(()));
-        let _guard = SYSTEM_ICON_EXTRACTION
-            .lock()
-            .expect("system icon extraction mutex poisoned");
-        let px = icon_size.system_icon_px();
-        // `systemicons` cannot look up a macOS path that is not ASCII, and it
-        // goes through a temporary file.
-        #[cfg(target_os = "macos")]
-        let bytes = {
-            let Some(bytes) = crate::macos_tools::icon_png(lookup_arg, f64::from(px)) else {
-                log::warn!("icon_png failed for {lookup_arg:?}");
-                return None;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            return Some(linux_icon_image(lookup_arg, icon_size));
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // The Windows shell/GDI extraction used by `systemicons` is not reliably
+            // re-entrant. Serializing this short call prevents corrupt/alternate
+            // generic icons when several quick workers request extensions together.
+            static SYSTEM_ICON_EXTRACTION: std::sync::LazyLock<Mutex<()>> =
+                std::sync::LazyLock::new(|| Mutex::new(()));
+            let _guard = SYSTEM_ICON_EXTRACTION
+                .lock()
+                .expect("system icon extraction mutex poisoned");
+            let px = icon_size.system_icon_px();
+            // `systemicons` cannot look up a macOS path that is not ASCII, and it
+            // goes through a temporary file.
+            #[cfg(target_os = "macos")]
+            let bytes = {
+                let Some(bytes) = crate::macos_tools::icon_png(lookup_arg, f64::from(px)) else {
+                    log::warn!("icon_png failed for {lookup_arg:?}");
+                    return None;
+                };
+                bytes
             };
-            bytes
-        };
-        #[cfg(not(target_os = "macos"))]
-        let bytes = match systemicons::get_icon(lookup_arg, px) {
-            Ok(b) => b,
-            Err(e) => {
-                log::warn!("systemicons::get_icon failed for {lookup_arg:?}: {e:?}");
-                return None;
-            }
-        };
-        let image = match image::load_from_memory(&bytes) {
-            Ok(img) => img,
-            Err(e) => {
-                log::warn!("image::load_from_memory failed for {lookup_arg:?}: {e}");
-                return None;
-            }
-        };
-        Some(decoded_from_dynamic(&image, lookup_arg.to_string()))
+            #[cfg(windows)]
+            let bytes = match systemicons::get_icon(lookup_arg, px) {
+                Ok(b) => b,
+                Err(e) => {
+                    log::warn!("systemicons::get_icon failed for {lookup_arg:?}: {e:?}");
+                    return None;
+                }
+            };
+            let image = match image::load_from_memory(&bytes) {
+                Ok(img) => img,
+                Err(e) => {
+                    log::warn!("image::load_from_memory failed for {lookup_arg:?}: {e}");
+                    return None;
+                }
+            };
+            Some(decoded_from_dynamic(&image, lookup_arg.to_string()))
+        }
     }
+}
+
+/// Pure-Rust icons on Linux: avoids `systemicons`, which never initializes GTK
+/// and crashes on SVG-only Breeze icon themes.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_icon_image(lookup_arg: &str, icon_size: IconSize) -> DecodedImage {
+    let size = icon_size.system_icon_px().max(16) as u32;
+    let mut image = image::RgbaImage::new(size, size);
+    if lookup_arg == "folder" {
+        let left = size / 12;
+        let right = size - left;
+        let top = size / 5;
+        let tab_bottom = top + size / 8;
+        let tab_right = left + (right - left) * 2 / 5;
+        let bottom = size - size / 8;
+        let border = image::Rgba([45, 134, 189, 255]);
+        let tab_fill = image::Rgba([48, 148, 211, 255]);
+        let body_fill = image::Rgba([61, 174, 233, 255]);
+        let highlight = image::Rgba([116, 199, 241, 255]);
+        for y in top..bottom {
+            let x_end = if y < tab_bottom { tab_right } else { right };
+            for x in left..x_end {
+                let corner = (x == left && (y == top || y + 1 == bottom))
+                    || (x + 1 == x_end && (y == top || y + 1 == bottom));
+                if corner {
+                    continue;
+                }
+                let on_edge = x == left
+                    || x + 1 == x_end
+                    || y == top
+                    || y + 1 == bottom
+                    || (y == tab_bottom && x >= tab_right);
+                let pixel = if on_edge {
+                    border
+                } else if y < tab_bottom {
+                    tab_fill
+                } else if y == tab_bottom + 1 {
+                    highlight
+                } else {
+                    body_fill
+                };
+                image.put_pixel(x, y, pixel);
+            }
+        }
+    } else {
+        let accent = linux_extension_color(lookup_arg);
+        let left = size / 5;
+        let right = size - left;
+        let top = size / 12;
+        let bottom = size - top;
+        let fold = (size / 4).max(3);
+        let band_top = top + (bottom - top) * 3 / 5;
+        let band_bottom = (band_top + (size / 6).max(3)).min(bottom - 1);
+        let border = image::Rgba([110, 118, 130, 255]);
+        let paper = image::Rgba([240, 242, 245, 255]);
+        let fold_fill = image::Rgba([205, 212, 222, 255]);
+        for y in top..bottom {
+            for x in left..right {
+                if x > right - fold && y < top + fold && x - (right - fold) > y - top {
+                    continue;
+                }
+                let on_edge = x == left
+                    || x + 1 == right
+                    || y == top
+                    || y + 1 == bottom
+                    || (x > right - fold && y < top + fold && x - (right - fold) == y - top);
+                let pixel = if on_edge {
+                    border
+                } else if x >= right - fold && y < top + fold {
+                    fold_fill
+                } else if y >= band_top && y < band_bottom && x > left + 1 && x + 2 < right {
+                    accent
+                } else {
+                    paper
+                };
+                image.put_pixel(x, y, pixel);
+            }
+        }
+    }
+    DecodedImage {
+        name: lookup_arg.to_owned(),
+        width: size as usize,
+        height: size as usize,
+        rgba: image.into_raw().into(),
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_extension_color(lookup_arg: &str) -> image::Rgba<u8> {
+    let ext = Path::new(lookup_arg)
+        .extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or(lookup_arg)
+        .to_ascii_lowercase();
+    let [r, g, b] = match ext.as_str() {
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cc" | "cpp" | "h" | "hpp" | "go"
+        | "java" | "kt" | "lua" | "zig" | "toml" | "yaml" | "yml" | "json" | "xml" | "html"
+        | "css" => [0x61, 0xaf, 0xef],
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "tiff" | "ico" | "heic" => {
+            [0x98, 0xc3, 0x79]
+        }
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "m4v" => [0xc6, 0x78, 0xdd],
+        "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" => [0xe5, 0xc0, 0x7b],
+        "zip" | "tar" | "gz" | "xz" | "zst" | "7z" | "rar" | "bz2" => [0xd1, 0x9a, 0x66],
+        "pdf" | "doc" | "docx" | "odt" | "rtf" | "md" => [0xe0, 0x6c, 0x75],
+        "sh" | "bash" | "zsh" | "fish" | "exe" | "appimage" | "deb" | "rpm" => [0x56, 0xb6, 0xc2],
+        _ => [0x8c, 0x95, 0xa3],
+    };
+    image::Rgba([r, g, b, 255])
 }
 
 #[cfg(test)]
@@ -3524,6 +3641,19 @@ mod tests {
             source_path_from_asset_key("/media/a.mp4#1:20#pickerframe_probe"),
             Some("/media/a.mp4")
         );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn linux_icon_image_renders_folder_and_extensions() {
+        for size in [IconSize::Small, IconSize::Large] {
+            for arg in ["folder", "rs", "txt"] {
+                let icon = linux_icon_image(arg, size);
+                assert!(icon.width >= 16 && icon.height == icon.width);
+                assert_eq!(icon.rgba.len(), icon.width * icon.height * 4);
+                assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
+            }
+        }
     }
 
     #[test]

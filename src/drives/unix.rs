@@ -144,6 +144,7 @@ pub fn linux_is_removable_mount(mount: &Path) -> bool {
 }
 
 /// Mounts Finder lists: the boot volume and user-visible `/Volumes` entries.
+#[cfg(any(test, target_os = "macos"))]
 pub fn macos_should_show(mount: &Path) -> bool {
     if mount == Path::new("/") {
         return true;
