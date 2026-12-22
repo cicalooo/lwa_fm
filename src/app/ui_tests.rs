@@ -3763,6 +3763,11 @@ fn entry_menu_scrolls_inside_a_short_window() {
     };
     let first = harness.get_by_label("Open").rect();
     assert!(
+        first.width() < 280.0,
+        "menu should fit its items, got width {:.0}",
+        first.width()
+    );
+    assert!(
         first.top() >= 0.0,
         "the menu starts in the window: {first:?}"
     );

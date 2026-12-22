@@ -67,14 +67,7 @@ pub fn compact_menu<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 
 /// A compact 5px-tall hairline separator for dense menus.
 pub fn separator(ui: &mut Ui) {
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::empty());
-    let color = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    ui.painter().hline(
-        rect.x_range(),
-        rect.center().y,
-        egui::Stroke::new(1.0, color),
-    );
+    ui.add(egui::Separator::default().spacing(5.0));
 }
 
 /// The ways to open a folder somewhere other than the current tab.
