@@ -278,9 +278,14 @@ impl MyTabViewer<'_> {
                                 Id::unique("row_sense_full").with(tab_id).with(row_index),
                                 Sense::click_and_drag(),
                             );
-                            let row_response = row_response.on_hover_ui(|ui| {
-                                Self::show_row_tooltip(self.assets, ui, &val, in_trash);
-                            });
+                            let row_response = if egui::DragAndDrop::has_any_payload(tui.egui_ctx())
+                            {
+                                row_response
+                            } else {
+                                row_response.on_hover_ui(|ui| {
+                                    Self::show_row_tooltip(self.assets, ui, &val, in_trash);
+                                })
+                            };
                             crate::app::dock::describe_entry(
                                 &row_response,
                                 &val,

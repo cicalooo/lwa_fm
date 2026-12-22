@@ -2018,6 +2018,7 @@ fn dropping_items_on_a_folder_asks_first() {
         .with_options(egui_mev_test::snapshot_options())
         .with_size(egui::vec2(1100.0, 720.0))
         .build_ui_state(draw_fluent, fixture(Appearance::Dark, false, false));
+    harness.state_mut().settings.confirm_drop = true;
     harness.run_steps(12);
     let ctx = harness.ctx.clone();
     harness.state_mut().drop_transfer(
@@ -2067,6 +2068,104 @@ fn dropping_items_on_a_folder_asks_first() {
     snapshots.unwrap();
 }
 
+#[test]
+fn in_app_drag_and_drop_targets_folders_split_panes_and_sidebar() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let drain_drops = || {
+        std::iter::from_fn(|| COMMANDS_QUEUE.pop())
+            .filter_map(|action| match action {
+                ActionToPerform::DropTransfer { srcs, dst, moving } => Some((srcs, dst, moving)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let make = |grid: bool| {
+        let mut app = fixture(Appearance::Dark, grid, false);
+        let tab = app.tabs.get_current_tab().expect("tab");
+        tab.current_path = CurrentPath::One("/virtual/dnd".into());
+        tab.selection.deselect_all();
+        let mut target = DirEntry::test_new("/virtual/dnd/Target");
+        target.meta.entry_type = crate::data::files::EntryType::Directory;
+        tab.set_entries(&[target, DirEntry::test_new("/virtual/dnd/sample.txt")]);
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1100.0, 720.0))
+            .build_ui_state(draw, app);
+        harness.run_steps(6);
+        harness
+    };
+
+    // 1) List view & 2) Grid view: drag file onto subfolder.
+    for grid in [false, true] {
+        while COMMANDS_QUEUE.pop().is_some() {}
+        let mut harness = make(grid);
+        let src = harness.get_by_label("sample.txt").rect().center();
+        let dst = harness.get_by_label("Target").rect().center();
+        harness.drag_at(src);
+        harness.run_steps(2);
+        harness.hover_at(dst);
+        harness.run_steps(2);
+        harness.drop_at(dst);
+        harness.run_steps(2);
+        let drops = drain_drops();
+        assert_eq!(drops.len(), 1, "expected drop in grid={grid}: {drops:?}");
+        assert_eq!(drops[0].0, vec![PathBuf::from("/virtual/dnd/sample.txt")]);
+        assert_eq!(drops[0].1, PathBuf::from("/virtual/dnd/Target"));
+    }
+
+    // 3) Split panes: drag file from left pane onto a file row in right pane.
+    while COMMANDS_QUEUE.pop().is_some() {}
+    let mut app = fixture(Appearance::Dark, false, false);
+    {
+        let tab = app.tabs.get_current_tab().expect("left tab");
+        tab.current_path = CurrentPath::One("/virtual/left".into());
+        tab.selection.deselect_all();
+        tab.set_entries(&[DirEntry::test_new("/virtual/left/alpha.txt")]);
+    }
+    let mut right = TabData::from_path(Path::new("/virtual/right"));
+    right.current_path = CurrentPath::One("/virtual/right".into());
+    right.set_entries(&[DirEntry::test_new("/virtual/right/beta.txt")]);
+    app.tabs.split_right(right);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 720.0))
+        .build_ui_state(draw, app);
+    harness.run_steps(6);
+    let src = harness.get_by_label("alpha.txt").rect().center();
+    let dst = harness.get_by_label("beta.txt").rect().center();
+    harness.drag_at(src);
+    harness.run_steps(2);
+    harness.hover_at(dst);
+    harness.run_steps(2);
+    harness.drop_at(dst);
+    harness.run_steps(2);
+    let drops = drain_drops();
+    assert_eq!(drops.len(), 1, "expected split-pane drop: {drops:?}");
+    assert_eq!(drops[0].0, vec![PathBuf::from("/virtual/left/alpha.txt")]);
+    assert_eq!(drops[0].1, PathBuf::from("/virtual/right"));
+
+    // 4) Sidebar location drop.
+    while COMMANDS_QUEUE.pop().is_some() {}
+    let mut harness = make(false);
+    let src = harness.get_by_label("sample.txt").rect().center();
+    let dst_label = harness.state().user_locations.locations[0].name.to_string();
+    let dst_path = PathBuf::from(harness.state().user_locations.locations[0].path.to_string());
+    let dst = harness
+        .query_all_by_label(&dst_label)
+        .find(|node| node.rect().left() < 200.0)
+        .expect("sidebar location")
+        .rect()
+        .center();
+    harness.drag_at(src);
+    harness.run_steps(2);
+    harness.hover_at(dst);
+    harness.run_steps(2);
+    harness.drop_at(dst);
+    harness.run_steps(2);
+    let drops = drain_drops();
+    assert_eq!(drops.len(), 1, "expected sidebar drop: {drops:?}");
+    assert_eq!(drops[0].0, vec![PathBuf::from("/virtual/dnd/sample.txt")]);
+    assert_eq!(drops[0].1, dst_path);
+}
+
 /// Dropping items into the folder they already live in does nothing; in a
 /// mixed drop only the items from elsewhere are offered.
 #[test]
@@ -2076,6 +2175,7 @@ fn dropping_items_into_their_own_folder_does_nothing() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 720.0))
         .build_ui_state(draw_fluent, fixture(Appearance::Dark, false, false));
+    harness.state_mut().settings.confirm_drop = true;
     harness.run_steps(12);
     let ctx = harness.ctx.clone();
     let here = PathBuf::from("/virtual/Projects/DirFleet/Design notes.txt");

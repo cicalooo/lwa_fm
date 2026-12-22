@@ -1,7 +1,7 @@
 //! Mouse and keyboard handling shared by the list and grid views, so both
 //! views select, open and navigate the same way.
 use super::{MyTabViewer, RowResult, TabData, ViewHeader, ViewState};
-use crate::app::file_ops::{DraggedPaths, folder_drop_target};
+use crate::app::file_ops::{DraggedPaths, folder_drop_target, pane_drop_target};
 use egui::{Id, Key, Modifiers, Pos2, Rect, Ui};
 use egui_mev_core::selection::{SelectMods, Selection};
 use egui_mev_widgets::select_mods;
@@ -29,7 +29,7 @@ impl MyTabViewer<'_> {
     /// gestures, double-click activation and the per-row context menu.
     pub(super) fn process_row_interactions(
         &self,
-        ui: &Ui,
+        ui: &mut Ui,
         tab: &mut TabData,
         header: &ViewHeader,
         row_results: &[RowResult],
@@ -40,6 +40,11 @@ impl MyTabViewer<'_> {
         // Recycle Bin rows show where items came from; they can't be opened,
         // dragged or dropped onto.
         let in_trash = tab.current_path.is_trash();
+        let row_clip = tab
+            .view
+            .rows_area
+            .map_or_else(|| ui.clip_rect(), |area| ui.clip_rect().intersect(area));
+        let mut folder_claimed = false;
         for RowResult {
             row_index,
             response,
@@ -82,7 +87,12 @@ impl MyTabViewer<'_> {
                 response.dnd_set_drag_payload(DraggedPaths(paths));
             }
             if !entry.is_file() && !in_trash {
-                folder_drop_target(ui, response, &entry.get_path());
+                ui.scope(|ui| {
+                    ui.set_clip_rect(row_clip);
+                    if folder_drop_target(ui, response, &entry.get_path()) {
+                        folder_claimed = true;
+                    }
+                });
             }
             #[cfg(target_os = "macos")]
             if entry.is_package()
@@ -113,9 +123,12 @@ impl MyTabViewer<'_> {
         }
         Self::drag_select(ui, tab, &header.background, mods);
         Self::show_background_menu(&header.background, tab, &header.favorites);
-        // Dropping onto empty space puts items in the folder being shown.
-        if let Some(folder) = tab.current_path.single_path() {
-            folder_drop_target(ui, &header.background, &folder);
+        // Dropping anywhere not claimed by a folder row targets this pane.
+        if !folder_claimed
+            && !in_trash
+            && let Some(folder) = tab.current_path.single_path()
+        {
+            pane_drop_target(ui, header.background.rect, &folder);
         }
     }
 
@@ -123,6 +136,10 @@ impl MyTabViewer<'_> {
     /// touches; with Ctrl or Shift held they are added to the selection.
     fn drag_select(ui: &Ui, tab: &mut TabData, background: &egui::Response, mods: SelectMods) {
         let id = Id::unique("drag_select").with(tab.id);
+        if egui::DragAndDrop::has_any_payload(ui.ctx()) {
+            ui.data_mut(|data| data.remove::<Marquee>(id));
+            return;
+        }
         let Some(area) = tab.view.rows_area else {
             return;
         };

@@ -170,7 +170,7 @@ impl Default for ApplicationSettings {
             sidebar_width: 200.0,
             inspector_width: 280.0,
             confirm_trash: false,
-            confirm_drop: true,
+            confirm_drop: false,
             track_open_history: true,
             show_recent_folders: true,
             show_trash: true,

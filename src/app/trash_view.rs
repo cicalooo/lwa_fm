@@ -150,17 +150,44 @@ impl App {
         if response.clicked() || new_tab {
             ActionToPerform::OpenTrash { new_tab }.schedule();
         }
-        if let Some(payload) = response.dnd_release_payload::<crate::app::file_ops::DraggedPaths>()
+        if let Some(payload) =
+            egui::DragAndDrop::payload::<crate::app::file_ops::DraggedPaths>(ui.ctx())
+            && crate::app::file_ops::pointer_in_rect(ui, response.interact_rect)
+            && !payload.0.is_empty()
         {
-            ActionToPerform::DropToTrash(payload.0.clone()).schedule();
+            let accent = super::ui::Palette::of(ui).accent;
+            let radius = super::ui::control_radius(ui);
+            ui.painter()
+                .rect_filled(response.rect, radius, accent.gamma_multiply(0.18));
+            ui.painter().rect_stroke(
+                response.rect,
+                radius,
+                egui::Stroke::new(2.0, accent),
+                egui::StrokeKind::Inside,
+            );
+            crate::app::file_ops::set_drop_target(
+                ui.ctx(),
+                crate::app::file_ops::ActiveDropTarget {
+                    label: trash_bin::LABEL.to_owned(),
+                    moving: true,
+                },
+            );
+            if ui.input(|i| i.pointer.any_released())
+                && let Some(released) =
+                    egui::DragAndDrop::take_payload::<crate::app::file_ops::DraggedPaths>(ui.ctx())
+            {
+                ActionToPerform::DropToTrash(released.0.clone()).schedule();
+            }
         }
         response.context_menu(|ui| {
-            if ui.button("Open in new tab").clicked() {
-                ActionToPerform::OpenTrash { new_tab: true }.schedule();
-            }
-            if ui.button(format!("Empty {}…", trash_bin::LABEL)).clicked() {
-                ActionToPerform::ConfirmEmptyTrash.schedule();
-            }
+            super::menus::compact_menu(ui, |ui| {
+                if ui.button("Open in new tab").clicked() {
+                    ActionToPerform::OpenTrash { new_tab: true }.schedule();
+                }
+                if ui.button(format!("Empty {}…", trash_bin::LABEL)).clicked() {
+                    ActionToPerform::ConfirmEmptyTrash.schedule();
+                }
+            });
         });
     }
 }

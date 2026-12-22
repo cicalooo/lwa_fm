@@ -13,7 +13,9 @@
 use std::path::PathBuf;
 
 /// Whether this system can drag files out of the window.
-pub const SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+pub const fn is_supported() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
 
 /// Starts an OS drag of `paths` from the focused window, offering copy and
 /// link (never move, so the target can't take the files away). On Windows

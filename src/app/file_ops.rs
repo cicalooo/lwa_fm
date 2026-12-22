@@ -806,9 +806,15 @@ impl App {
         }
     }
 
-    /// Copies files dropped from other applications into the open folder and
-    /// shows where they will land while they are dragged over the window.
-    pub(crate) fn handle_external_drop(&mut self, ctx: &Context) {
+    /// Prepares external drop state for this frame. Actual folder/pane hit
+    /// testing happens in `folder_drop_target` / `pane_drop_target`, and any
+    /// unclaimed drop is handled by [`Self::finish_external_drop`].
+    pub(crate) fn handle_external_drop(ctx: &Context) {
+        clear_drop_target(ctx);
+        ctx.data_mut(|data| {
+            data.remove::<ExternalHover>(external_hover_id());
+            data.remove::<PendingExternalDrop>(pending_external_drop_id());
+        });
         let (dropped, hovering) = ctx.input(|i| {
             (
                 i.raw
@@ -820,10 +826,56 @@ impl App {
                 !i.raw.hovered_files.is_empty(),
             )
         });
-        let folder = self.current_folder();
-        if hovering {
+        if hovering && let Some(pos) = ctx.pointer_latest_pos() {
+            ctx.data_mut(|data| {
+                data.insert_temp(external_hover_id(), ExternalHover { pos, moving: false });
+            });
+        }
+        if !dropped.is_empty() {
+            let pos = ctx
+                .pointer_latest_pos()
+                .unwrap_or_else(|| ctx.content_rect().center());
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    pending_external_drop_id(),
+                    PendingExternalDrop {
+                        paths: dropped,
+                        pos,
+                        moving: false,
+                    },
+                );
+            });
+        }
+    }
+
+    /// Handles an external drop that wasn't claimed by a specific folder row,
+    /// sidebar entry, breadcrumb, or split pane, and draws a subtle indicator
+    /// when an external drag hovers without a specific folder target.
+    pub(crate) fn finish_external_drop(&mut self, ctx: &Context) {
+        let pending = ctx
+            .data_mut(|data| data.remove_temp::<PendingExternalDrop>(pending_external_drop_id()));
+        if let Some(drop) = pending {
+            if let Some(folder) = self.current_folder() {
+                let srcs: Vec<PathBuf> = drop
+                    .paths
+                    .into_iter()
+                    .filter(|src| !already_in(src, &folder))
+                    .collect();
+                if !srcs.is_empty() {
+                    let moving =
+                        drop.moving && drop_moves(&srcs, &folder, ctx.input(|i| i.modifiers));
+                    self.transfer(ctx, srcs, folder, moving);
+                }
+            } else {
+                toast!(Info, "Open a single folder to drop files into it.");
+            }
+        }
+        if let Some(hover) = ctx.data(|data| data.get_temp::<ExternalHover>(external_hover_id()))
+            && !has_drop_target(ctx)
+        {
+            let folder = self.current_folder();
             let text = folder.as_ref().map_or_else(
-                || "Open a single folder to drop files into it".to_owned(),
+                || "Open a single folder to drop files".to_owned(),
                 |folder| format!("Drop to copy into {}", display_name(folder)),
             );
             let rect = ctx.content_rect();
@@ -834,35 +886,27 @@ impl App {
             let accent = egui_mev_theme::Theme::of(ctx)
                 .palette(ctx.global_style().visuals.dark_mode)
                 .accent;
-            painter.rect_filled(rect, 0.0, accent.gamma_multiply(0.12));
             painter.rect_stroke(
-                rect.shrink(4.0),
-                8.0,
+                rect.shrink(3.0),
+                6.0,
                 egui::Stroke::new(2.0, accent),
                 egui::StrokeKind::Inside,
             );
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(18.0),
-                ctx.global_style().visuals.strong_text_color(),
+            let badge_pos = (hover.pos + egui::vec2(14.0, 14.0)).clamp(
+                rect.min + egui::vec2(8.0, 8.0),
+                rect.max - egui::vec2(220.0, 32.0),
             );
-        }
-        if dropped.is_empty() {
-            return;
-        }
-        if let Some(folder) = folder {
-            // A drag that left the window and came back into its own folder.
-            let dropped: Vec<PathBuf> = dropped
-                .into_iter()
-                .filter(|src| !already_in(src, &folder))
-                .collect();
-            if !dropped.is_empty() {
-                self.transfer(ctx, dropped, folder, false);
-            }
-        } else {
-            toast!(Info, "Open a single folder to drop files into it.");
+            egui::Area::new(egui::Id::unique("external_drop_badge"))
+                .fixed_pos(badge_pos)
+                .order(egui::Order::Tooltip)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style())
+                        .stroke(egui::Stroke::new(1.0, accent))
+                        .show(ui, |ui| {
+                            ui.label(text);
+                        });
+                });
         }
     }
 
@@ -870,7 +914,7 @@ impl App {
     /// window, so other applications (a video player, a browser) can take
     /// the files.
     pub(crate) fn hand_off_external_drag(&self, ctx: &Context) {
-        if !crate::native_drag::SUPPORTED || self.display_modal.is_some() {
+        if !crate::native_drag::is_supported() || self.display_modal.is_some() {
             return;
         }
         let Some(payload) = egui::DragAndDrop::payload::<DraggedPaths>(ctx) else {
@@ -900,28 +944,45 @@ impl App {
         let Some(payload) = egui::DragAndDrop::payload::<DraggedPaths>(ctx) else {
             return;
         };
-        let Some(pos) = ctx.pointer_hover_pos() else {
+        let Some(pos) = ctx.pointer_latest_pos() else {
             return;
         };
+        let target = ctx.data(|data| data.get_temp::<ActiveDropTarget>(drop_target_id()));
         let modifiers = ctx.input(|i| i.modifiers);
-        let verb = if modifiers.command {
-            "Copy"
-        } else if modifiers.shift {
-            "Move"
-        } else {
-            "Drag"
-        };
+        let verb = target.as_ref().map_or_else(
+            || {
+                if modifiers.command {
+                    "Copy"
+                } else if modifiers.shift {
+                    "Move"
+                } else {
+                    "Drag"
+                }
+            },
+            |t| if t.moving { "Move" } else { "Copy" },
+        );
         let what = match payload.0.as_slice() {
             [one] => display_name(one),
             many => format!("{} items", many.len()),
         };
+        let text = target.as_ref().map_or_else(
+            || format!("{verb} {what}"),
+            |t| format!("{verb} {what} → {}", t.label),
+        );
+        let accent = egui_mev_theme::Theme::of(ctx)
+            .palette(ctx.global_style().visuals.dark_mode)
+            .accent;
         egui::Area::new(egui::Id::unique("drag_badge"))
-            .fixed_pos(pos + egui::vec2(16.0, 16.0))
+            .fixed_pos(pos + egui::vec2(14.0, 14.0))
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.label(format!("{verb} {what}"));
+                let mut frame = egui::Frame::popup(ui.style());
+                if target.is_some() {
+                    frame = frame.stroke(egui::Stroke::new(1.0, accent));
+                }
+                frame.show(ui, |ui| {
+                    ui.label(text);
                 });
             });
     }
@@ -1314,15 +1375,96 @@ impl App {
 #[derive(Debug, Clone)]
 pub struct DraggedPaths(pub Vec<PathBuf>);
 
+/// The folder currently targeted by an active drag, for the pointer badge.
+#[derive(Debug, Clone)]
+pub struct ActiveDropTarget {
+    pub label: String,
+    pub moving: bool,
+}
+
+/// An external drag hovering over the app window this frame.
+#[derive(Debug, Clone, Copy)]
+pub struct ExternalHover {
+    pub pos: egui::Pos2,
+    pub moving: bool,
+}
+
+/// An external drop waiting to be claimed by a folder, sidebar item, or pane.
+#[derive(Debug, Clone, Default)]
+pub struct PendingExternalDrop {
+    pub paths: Vec<PathBuf>,
+    pub pos: egui::Pos2,
+    pub moving: bool,
+}
+
+fn drop_target_id() -> egui::Id {
+    egui::Id::unique("active_drop_target")
+}
+
+fn external_hover_id() -> egui::Id {
+    egui::Id::unique("external_drag_hover")
+}
+
+fn pending_external_drop_id() -> egui::Id {
+    egui::Id::unique("pending_external_drop")
+}
+
+pub fn clear_drop_target(ctx: &Context) {
+    ctx.data_mut(|data| data.remove::<ActiveDropTarget>(drop_target_id()));
+}
+
+pub fn set_drop_target(ctx: &Context, target: ActiveDropTarget) {
+    ctx.data_mut(|data| data.insert_temp(drop_target_id(), target));
+}
+
+pub fn has_drop_target(ctx: &Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<ActiveDropTarget>(drop_target_id())
+            .is_some()
+    })
+}
+
+/// Reliable pointer hit-test against `rect`, intersected with `ui.clip_rect()`
+/// so scrolled-off rows under sticky headers never steal drops.
+pub fn pointer_in_rect(ui: &Ui, rect: egui::Rect) -> bool {
+    let Some(pos) = ui.ctx().pointer_latest_pos() else {
+        return false;
+    };
+    ui.clip_rect().intersect(rect).contains(pos)
+}
+
+#[cfg(unix)]
+fn device_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut candidate = path;
+    loop {
+        if let Ok(meta) = std::fs::metadata(candidate) {
+            return Some(meta.dev());
+        }
+        candidate = candidate.parent()?;
+    }
+}
+
 /// Whether dropping `srcs` onto `dst` moves them (otherwise copies). Like
-/// Explorer: Ctrl copies, Shift moves, and without modifiers items move
-/// within a drive and are copied to another drive.
+/// Dolphin/Explorer: Ctrl copies, Shift moves, and without modifiers items move
+/// within a filesystem and copy across filesystems.
 pub fn drop_moves(srcs: &[PathBuf], dst: &Path, modifiers: egui::Modifiers) -> bool {
     if modifiers.command {
         return false;
     }
     if modifiers.shift {
         return true;
+    }
+    #[cfg(unix)]
+    if let Some(dst_dev) = device_of(dst)
+        && srcs
+            .iter()
+            .all(|src| std::fs::symlink_metadata(src).is_ok())
+    {
+        return srcs.iter().all(|src| {
+            let src_dir = src.parent().unwrap_or(src);
+            device_of(src_dir) == Some(dst_dev)
+        });
     }
     srcs.iter()
         .all(|src| src.components().next() == dst.components().next())
@@ -1333,39 +1475,120 @@ fn already_in(src: &Path, dst: &Path) -> bool {
     src.parent().is_some_and(|parent| same_dir(parent, dst))
 }
 
-/// Makes `response` accept dragged items into the folder `dst`: highlights it
-/// while hovered and starts the copy or move on release.
-pub fn folder_drop_target(ui: &Ui, response: &egui::Response, dst: &Path) {
-    let Some(hovered) = response.dnd_hover_payload::<DraggedPaths>() else {
-        return;
-    };
-    // A folder can't take itself, its own subfolders, or items already in it.
-    let pointless = hovered.0.iter().all(|src| already_in(src, dst))
-        || hovered.0.iter().any(|src| dst.starts_with(src));
-    if pointless {
-        return;
-    }
+fn drop_is_pointless(srcs: &[PathBuf], dst: &Path) -> bool {
+    srcs.is_empty()
+        || srcs.iter().all(|src| already_in(src, dst))
+        || srcs.iter().any(|src| dst.starts_with(src))
+}
+
+fn paint_drop_highlight(ui: &Ui, rect: egui::Rect, inset: f32) {
+    let accent = ui::Palette::of(ui).accent;
+    let draw = rect.shrink(inset);
+    let radius = ui::control_radius(ui);
+    ui.painter()
+        .rect_filled(draw, radius, accent.gamma_multiply(0.18));
     ui.painter().rect_stroke(
-        response.rect,
-        ui::control_radius(ui),
-        egui::Stroke::new(2.0, ui::Palette::of(ui).accent),
+        draw,
+        radius,
+        egui::Stroke::new(2.0, accent),
         egui::StrokeKind::Inside,
     );
-    if let Some(payload) = response.dnd_release_payload::<DraggedPaths>() {
-        let srcs: Vec<PathBuf> = payload
-            .0
-            .iter()
-            .filter(|src| !already_in(src, dst))
-            .cloned()
-            .collect();
-        let moving = drop_moves(&srcs, dst, ui.input(|i| i.modifiers));
-        ActionToPerform::DropTransfer {
-            srcs,
-            dst: dst.to_path_buf(),
-            moving,
+}
+
+fn try_drop_in_rect(ui: &Ui, rect: egui::Rect, dst: &Path, inset: f32) -> bool {
+    // 1) In-app dragged paths.
+    if let Some(payload) = egui::DragAndDrop::payload::<DraggedPaths>(ui.ctx())
+        && pointer_in_rect(ui, rect)
+        && !drop_is_pointless(&payload.0, dst)
+    {
+        let moving = drop_moves(&payload.0, dst, ui.input(|i| i.modifiers));
+        paint_drop_highlight(ui, rect, inset);
+        set_drop_target(
+            ui.ctx(),
+            ActiveDropTarget {
+                label: display_name(dst),
+                moving,
+            },
+        );
+        if ui.input(|i| i.pointer.any_released())
+            && let Some(released) = egui::DragAndDrop::take_payload::<DraggedPaths>(ui.ctx())
+        {
+            let srcs: Vec<PathBuf> = released
+                .0
+                .iter()
+                .filter(|src| !already_in(src, dst))
+                .cloned()
+                .collect();
+            let moving = drop_moves(&srcs, dst, ui.input(|i| i.modifiers));
+            ActionToPerform::DropTransfer {
+                srcs,
+                dst: dst.to_path_buf(),
+                moving,
+            }
+            .schedule();
         }
-        .schedule();
+        return true;
     }
+
+    // 2) External drop (e.g. Wayland) released over this rect.
+    let pending = ui
+        .ctx()
+        .data(|data| data.get_temp::<PendingExternalDrop>(pending_external_drop_id()));
+    if let Some(drop) = pending
+        && ui.clip_rect().intersect(rect).contains(drop.pos)
+        && !drop_is_pointless(&drop.paths, dst)
+    {
+        let taken = ui
+            .ctx()
+            .data_mut(|data| data.remove_temp::<PendingExternalDrop>(pending_external_drop_id()));
+        if let Some(drop) = taken {
+            let srcs: Vec<PathBuf> = drop
+                .paths
+                .into_iter()
+                .filter(|src| !already_in(src, dst))
+                .collect();
+            let moving = drop.moving && drop_moves(&srcs, dst, ui.input(|i| i.modifiers));
+            ActionToPerform::Transfer {
+                srcs,
+                dst: dst.to_path_buf(),
+                moving,
+            }
+            .schedule();
+        }
+        return true;
+    }
+
+    // 3) External hover over this rect.
+    let hover = ui
+        .ctx()
+        .data(|data| data.get_temp::<ExternalHover>(external_hover_id()));
+    if let Some(hover) = hover
+        && ui.clip_rect().intersect(rect).contains(hover.pos)
+    {
+        paint_drop_highlight(ui, rect, inset);
+        set_drop_target(
+            ui.ctx(),
+            ActiveDropTarget {
+                label: display_name(dst),
+                moving: hover.moving,
+            },
+        );
+        return true;
+    }
+
+    false
+}
+
+/// Makes `response` accept dragged items (in-app or external) into `dst`.
+/// Returns `true` when this target matched the pointer.
+pub fn folder_drop_target(ui: &Ui, response: &egui::Response, dst: &Path) -> bool {
+    try_drop_in_rect(ui, response.interact_rect, dst, 0.0)
+}
+
+/// Accepts dragged items anywhere in a pane's rect when no specific folder row
+/// claimed the drop (fixes dragging between split panes over file rows).
+pub fn pane_drop_target(ui: &Ui, pane_rect: egui::Rect, dst: &Path) {
+    let _ = try_drop_in_rect(ui, pane_rect, dst, 2.0);
 }
 
 /// Makes `response` accept dragged items onto the application `app`: they

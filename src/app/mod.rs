@@ -1592,9 +1592,12 @@ impl App {
         }
         commands::in_window(id, || {
             if self.display_modal.is_none() {
-                self.handle_external_drop(&ctx);
+                Self::handle_external_drop(&ctx);
             }
             self.render_browser(ui);
+            if self.display_modal.is_none() {
+                self.finish_external_drop(&ctx);
+            }
             self.hand_off_external_drag(&ctx);
             self.claim_modal();
             if self.modal_window == Some(id) {
