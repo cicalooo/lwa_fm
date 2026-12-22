@@ -56,7 +56,7 @@ impl EntryMenu<'_, '_> {
             crate::app::open_history::opened(&path);
             ui.close();
         }
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self.single && ui.button(crate::app::menus::reveal_label()).clicked() {
             crate::shell::display_in_explorer(&path).unwrap_or_else(|error| {
                 toast!(Error, "{error}");
@@ -131,7 +131,7 @@ impl EntryMenu<'_, '_> {
     /// What the operating system offers for the selection. Draws its own
     /// separator, and nothing at all when there is nothing to offer.
     fn system_section(&self, ui: &mut Ui) {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         if self.single {
             ui.separator();
             if ui.button(crate::app::menus::properties_label()).clicked() {
@@ -149,7 +149,7 @@ impl EntryMenu<'_, '_> {
                 ui.close();
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = ui;
     }
 }

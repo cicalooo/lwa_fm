@@ -22,8 +22,10 @@ pub const fn system_file_manager_label() -> &'static str {
 pub const fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "Show in Finder"
-    } else {
+    } else if cfg!(windows) {
         "Show in Explorer"
+    } else {
+        "Show in file manager"
     }
 }
 
@@ -118,7 +120,7 @@ pub fn folder_actions(ui: &mut Ui, path: &Path, favorites: &Locations, open: boo
     }
     ui.separator();
     favorite_toggle(ui, path, favorites);
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         ui.separator();
         if ui.button(properties_label()).clicked() {

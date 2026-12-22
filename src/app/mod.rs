@@ -684,6 +684,11 @@ impl App {
         if let Some(storage) = cc.storage {
             let mut value: Self = eframe::get_value(storage, eframe::APP_KEY).unwrap_or_default();
 
+            #[cfg(all(unix, not(target_os = "macos")))]
+            if value.settings.terminal_path == r"C:\Program Files\Alacritty\alacritty.exe" {
+                value.settings.terminal_path = crate::linux_tools::default_terminal();
+            }
+
             value.load_locations(&cc.egui_ctx);
             value.tabs = restore_tabs(std::mem::take(&mut value.windows), &value.open_tabs);
             value.sync_drive_targets();
@@ -1710,13 +1715,16 @@ fn restore_tabs(
     windows: Vec<crate::app::dock::SavedWindow>,
     saved: &[PathBuf],
 ) -> crate::app::dock::Workspace {
-    let from_args = std::env::args().nth(1).is_some();
-    if !from_args && let Some(workspace) = crate::app::dock::Workspace::restore(windows) {
+    let from_args = parse_cli_path(std::env::args());
+    if let Some(path) = from_args {
+        return crate::app::dock::Workspace::new(&path);
+    }
+    if let Some(workspace) = crate::app::dock::Workspace::restore(windows) {
         return workspace;
     }
     let saved: Vec<&PathBuf> = saved.iter().filter(|path| path.is_dir()).collect();
     match saved.split_first() {
-        Some((first, rest)) if !from_args => {
+        Some((first, rest)) => {
             let mut tabs = crate::app::dock::Workspace::new(first);
             for path in rest {
                 tabs.open_in_new_tab(path);
@@ -1728,10 +1736,41 @@ fn restore_tabs(
     }
 }
 
+/// Extracts the first positional folder argument, skipping known flags and
+/// decoding `file://` URIs passed by desktop launchers.
+fn parse_cli_path(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--present-mode" {
+            let _ = iter.next();
+            continue;
+        }
+        if arg.starts_with("--") {
+            continue;
+        }
+        let path = if arg.starts_with("file://") {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                crate::linux_tools::decode_file_uri(&arg)?
+            }
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            {
+                PathBuf::from(arg.strip_prefix("file://").unwrap_or(&arg))
+            }
+        } else {
+            PathBuf::from(arg)
+        };
+        if path.is_file() {
+            return path.parent().map(Path::to_path_buf);
+        }
+        return Some(path);
+    }
+    None
+}
+
 fn get_starting_path() -> PathBuf {
-    let args: Vec<String> = std::env::args().collect();
-    if args.len() > 1 {
-        return PathBuf::from(args[1].clone());
+    if let Some(path) = parse_cli_path(std::env::args()) {
+        return path;
     }
     let cwd = std::env::current_dir().expect("Could not get current_dir");
     // Apps started from Finder or the Dock run in `/`; start at home instead.
@@ -1741,4 +1780,31 @@ fn get_starting_path() -> PathBuf {
         return dirs.home_dir().to_path_buf();
     }
     cwd
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_path_skips_flags_and_decodes_file_uris() {
+        let args = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            parse_cli_path(args(&["lwa_fm", "--present-mode", "mailbox"])),
+            None
+        );
+        assert_eq!(
+            parse_cli_path(args(&["lwa_fm", "--present-mode=fifo", "/tmp"])),
+            Some(PathBuf::from("/tmp"))
+        );
+        assert_eq!(
+            parse_cli_path(args(&["lwa_fm", "--present-mode", "mailbox", "/tmp"])),
+            Some(PathBuf::from("/tmp"))
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(
+            parse_cli_path(args(&["lwa_fm", "file:///tmp/my%20folder"])),
+            Some(PathBuf::from("/tmp/my folder"))
+        );
+    }
 }

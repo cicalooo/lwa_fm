@@ -1,4 +1,6 @@
-use std::{path::Path, process::Command};
+use std::path::Path;
+#[cfg(any(windows, target_os = "macos"))]
+use std::process::Command;
 
 use egui::{Modal, Response, RichText, Ui, Vec2, vec2};
 use lucide_icons::Icon;
@@ -154,10 +156,12 @@ pub struct ApplicationSettings {
 impl Default for ApplicationSettings {
     fn default() -> Self {
         Self {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(windows)]
             terminal_path: "C:\\Program Files\\Alacritty\\alacritty.exe".into(),
             #[cfg(target_os = "macos")]
             terminal_path: "Terminal".into(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            terminal_path: crate::linux_tools::default_terminal(),
             icon_size: IconSize::default(),
             animate_selected_previews: false,
             appearance: Appearance::System,
@@ -243,7 +247,11 @@ impl ApplicationSettings {
                 .arg(".")
                 .spawn()
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            crate::linux_tools::spawn_terminal(&self.terminal_path, directory.as_ref())
+        }
+        #[cfg(windows)]
         {
             Command::new(&self.terminal_path)
                 .current_dir(directory)
@@ -456,6 +464,9 @@ impl ApplicationSettings {
     }
 
     fn general_page(&mut self, ui: &mut Ui) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let found = crate::linux_tools::command_exists(&self.terminal_path);
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
         let found = cfg!(target_os = "macos") || Path::new(&self.terminal_path).is_file();
         ui::settings_group(ui, "Apps", |group| {
             group.row(

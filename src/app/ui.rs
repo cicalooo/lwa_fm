@@ -66,8 +66,12 @@ fn adjust_style(ctx: &Context) {
 
 /// The look of the OS this runs on, around the user's accent colour.
 pub fn install_theme(ctx: &Context) {
-    app_theme(ThemeFamily::platform_default(), AccentShades::system())
-        .install_with_fonts(ctx, &icon_fonts());
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let accent = crate::linux_tools::system_accent()
+        .map_or_else(AccentShades::system, AccentShades::from_base);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let accent = AccentShades::system();
+    app_theme(ThemeFamily::platform_default(), accent).install_with_fonts(ctx, &icon_fonts());
     adjust_style(ctx);
 }
 

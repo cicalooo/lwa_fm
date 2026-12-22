@@ -14,6 +14,8 @@ mod drives;
 mod fileops;
 mod fs_enum;
 mod helper;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod linux_tools;
 mod locations;
 #[cfg(target_os = "macos")]
 mod macos_tools;
@@ -28,6 +30,8 @@ mod widgets;
 mod windows_tools;
 
 /// The system file manager integration: Explorer on Windows, Finder on macOS.
+#[cfg(all(unix, not(target_os = "macos")))]
+use linux_tools as shell;
 #[cfg(target_os = "macos")]
 use macos_tools as shell;
 #[cfg(windows)]

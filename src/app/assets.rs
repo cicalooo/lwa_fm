@@ -2790,6 +2790,7 @@ const fn shell_thumbnail_image(
         reason = "the deterministic test loader preserves the fallible native API"
     )
 )]
+#[cfg_attr(all(unix, not(target_os = "macos")), allow(clippy::unnecessary_wraps))]
 fn load_system_icon_image(lookup_arg: &str, icon_size: IconSize) -> Option<DecodedImage> {
     #[cfg(all(test, windows))]
     {
@@ -2809,7 +2810,7 @@ fn load_system_icon_image(lookup_arg: &str, icon_size: IconSize) -> Option<Decod
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            return Some(linux_icon_image(lookup_arg, icon_size));
+            Some(linux_icon_image(lookup_arg, icon_size))
         }
         #[cfg(any(windows, target_os = "macos"))]
         {
@@ -2872,8 +2873,7 @@ fn linux_icon_image(lookup_arg: &str, icon_size: IconSize) -> DecodedImage {
         for y in top..bottom {
             let x_end = if y < tab_bottom { tab_right } else { right };
             for x in left..x_end {
-                let corner = (x == left && (y == top || y + 1 == bottom))
-                    || (x + 1 == x_end && (y == top || y + 1 == bottom));
+                let corner = (x == left || x + 1 == x_end) && (y == top || y + 1 == bottom);
                 if corner {
                     continue;
                 }
@@ -3651,7 +3651,7 @@ mod tests {
                 let icon = linux_icon_image(arg, size);
                 assert!(icon.width >= 16 && icon.height == icon.width);
                 assert_eq!(icon.rgba.len(), icon.width * icon.height * 4);
-                assert!(icon.rgba.chunks_exact(4).any(|px| px[3] > 0));
+                assert!(icon.rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
             }
         }
     }

@@ -3656,6 +3656,8 @@ fn entry_menu_scrolls_inside_a_short_window() {
 
     let last = if cfg!(windows) {
         "Windows context menu"
+    } else if cfg!(target_os = "linux") {
+        "Properties"
     } else {
         "More"
     };
