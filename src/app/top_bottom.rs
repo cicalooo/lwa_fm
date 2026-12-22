@@ -176,6 +176,7 @@ impl App {
         let window = self.tabs.window();
         let sidebar = layout.sidebar || window.sidebar_overlay;
         let inspector = layout.inspector || window.inspector_overlay;
+        let split = self.tabs.is_split();
         let undo = self
             .file_ops
             .undo
@@ -236,9 +237,9 @@ impl App {
                     // Search and More always stay.
                     let step = ui::control_height(ui) + ui.spacing().item_spacing.x;
                     let spare = 2.0f32.mul_add(-step, ui.available_width());
-                    let with_view = 3.0f32.mul_add(-step, spare) >= MIN_PATH_WIDTH;
+                    let with_view = 4.0f32.mul_add(-step, spare) >= MIN_PATH_WIDTH;
                     let left = if with_view {
-                        3.0f32.mul_add(-step, spare)
+                        4.0f32.mul_add(-step, spare)
                     } else {
                         spare
                     };
@@ -263,10 +264,11 @@ impl App {
                                 with_view: !with_view,
                                 sidebar,
                                 inspector,
+                                split,
                             },
                         );
                         if with_view {
-                            view_group(ui, tab);
+                            view_group(ui, tab, split);
                         }
                         if inline {
                             ui.allocate_ui_with_layout(
@@ -645,11 +647,14 @@ fn toolbar_button(ui: &mut Ui, icon: Icon, command: Command, active: bool) -> eg
 
 /// Sort, then List and Grid as one segment. The bar lays them out right to
 /// left, so they are added in that order.
-fn view_group(ui: &mut Ui, tab: &TabData) {
+fn view_group(ui: &mut Ui, tab: &TabData, split: bool) {
     let mut view = ui
         .data_get_path_or_persisted::<DirectoryViewSettings>(&tab.current_path)
         .data;
     let old = (view.display_type, view.sorting, view.invert_sort);
+    if toolbar_button(ui, Icon::Columns2, Command::ToggleSplitPane, split).clicked() {
+        ActionToPerform::RunCommand(Command::ToggleSplitPane).schedule();
+    }
     ui::icon_menu_button(ui, Icon::ArrowUpDown, "Sort files", |ui| {
         ui.strong("Sort by");
         sort_options(ui, &mut view);
@@ -671,13 +676,14 @@ fn view_group(ui: &mut Ui, tab: &TabData) {
 }
 
 /// The view choices as menu items, for when the bar has no room for them.
-fn view_menu_items(ui: &mut Ui, tab: &TabData) {
+fn view_menu_items(ui: &mut Ui, tab: &TabData, split: bool) {
     let mut view = ui
         .data_get_path_or_persisted::<DirectoryViewSettings>(&tab.current_path)
         .data;
     let old = (view.display_type, view.sorting, view.invert_sort);
     ui.selectable_value(&mut view.display_type, DisplayType::List, "List view");
     ui.selectable_value(&mut view.display_type, DisplayType::Icons, "Grid view");
+    keymap::menu_toggle(ui, Command::ToggleSplitPane, split);
     ui.menu_button("Sort by", |ui| sort_options(ui, &mut view));
     if old != (view.display_type, view.sorting, view.invert_sort) {
         ui.data_set_path(&tab.current_path, view);
@@ -687,6 +693,7 @@ fn view_menu_items(ui: &mut Ui, tab: &TabData) {
 
 /// What the More menu shows besides its fixed entries.
 #[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
 struct MoreMenu<'a> {
     undo: Option<&'a str>,
     redo: Option<&'a str>,
@@ -695,6 +702,7 @@ struct MoreMenu<'a> {
     /// Whether the sidebar and the inspector are on screen.
     sidebar: bool,
     inspector: bool,
+    split: bool,
 }
 
 fn more_menu(ui: &mut Ui, tab: &TabData, more: MoreMenu<'_>) {
@@ -704,10 +712,11 @@ fn more_menu(ui: &mut Ui, tab: &TabData, more: MoreMenu<'_>) {
         with_view,
         sidebar,
         inspector,
+        split,
     } = more;
     ui::icon_menu_button(ui, Icon::Ellipsis, "More actions", |ui| {
         if with_view {
-            view_menu_items(ui, tab);
+            view_menu_items(ui, tab, split);
             ui.separator();
         }
         keymap::menu_toggle(ui, Command::ToggleSidebar, sidebar);
@@ -721,11 +730,8 @@ fn more_menu(ui: &mut Ui, tab: &TabData, more: MoreMenu<'_>) {
             TabAction::RequestFilesRefresh.schedule_tab(tab.id);
             ActionToPerform::ViewSettingsChanged(DataSource::Local).schedule();
         }
-        if let Some(path) = tab.current_path.single_path()
-            && ui.button("Open in terminal").clicked()
-        {
-            ActionToPerform::OpenInTerminal(path).schedule();
-            ui.close();
+        if tab.current_path.single_path().is_some() {
+            keymap::menu_button(ui, Command::OpenInTerminal);
         }
         keymap::menu_button(ui, Command::Refresh);
         keymap::menu_button(ui, Command::FocusAddress);

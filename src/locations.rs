@@ -87,7 +87,11 @@ impl Locations {
     pub fn get_user_dirs() -> Self {
         let locations: Vec<Location> =
             directories::UserDirs::new().map_or_else(Vec::new, |user_dirs| {
-                let mut list = vec![Location::from_path(user_dirs.home_dir(), "User")];
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let home_label = "Home";
+                #[cfg(not(all(unix, not(target_os = "macos"))))]
+                let home_label = "User";
+                let mut list = vec![Location::from_path(user_dirs.home_dir(), home_label)];
                 if let Some(docs) = user_dirs.document_dir() {
                     list.push(Location::from_path(docs, "Documents"));
                 }
@@ -99,6 +103,10 @@ impl Locations {
                 }
                 if let Some(dir) = user_dirs.picture_dir() {
                     list.push(Location::from_path(dir, "Pictures"));
+                }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(dir) = user_dirs.video_dir() {
+                    list.push(Location::from_path(dir, "Videos"));
                 }
                 if let Some(dir) = user_dirs.audio_dir() {
                     list.push(Location::from_path(dir, "Music"));

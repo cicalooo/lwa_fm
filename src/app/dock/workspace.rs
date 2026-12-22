@@ -52,6 +52,8 @@ pub struct Window {
     pub content_rect: Option<egui::Rect>,
     /// Where a new window should open, in screen points.
     pub open_at: Option<egui::Rect>,
+    /// Last OS window title sent via `ViewportCommand::Title`.
+    pub last_title: String,
 }
 
 impl Window {
@@ -64,6 +66,7 @@ impl Window {
             outer_rect: None,
             content_rect: None,
             open_at: None,
+            last_title: String::new(),
         }
     }
 
@@ -417,6 +420,71 @@ impl Workspace {
         self.dock_mut()
             .main_surface_mut()
             .split_right(egui_dock::NodeIndex::root(), 0.5, vec![id])
+    }
+
+    /// Whether the current window displays more than one non-empty pane.
+    pub fn is_split(&self) -> bool {
+        self.window()
+            .dock_state
+            .iter_leaves()
+            .filter(|(_, leaf)| !leaf.tabs().is_empty())
+            .count()
+            > 1
+    }
+
+    /// Splits the current window side-by-side at the active folder, or
+    /// collapses back to the focused pane when already split.
+    pub fn toggle_split_pane(&mut self) {
+        if self.is_split() {
+            self.window_mut().ensure_focus();
+            let keep = self.window().dock_state.focused_leaf();
+            let to_close: Vec<TabId> = self
+                .window()
+                .dock_state
+                .iter_leaves()
+                .filter(|(path, _)| Some(*path) != keep)
+                .flat_map(|(_, leaf)| leaf.tabs().iter().copied())
+                .collect();
+            for id in to_close {
+                self.close_tab(id);
+            }
+            self.window_mut().ensure_focus();
+            return;
+        }
+        let path = self
+            .get_current_path()
+            .unwrap_or_else(crate::app::get_starting_path);
+        let tab = TabData::from_path(&path);
+        let id = tab.id;
+        self.tabs.insert(id, tab);
+        self.dock_mut()
+            .main_surface_mut()
+            .split_right(egui_dock::NodeIndex::root(), 0.5, vec![id]);
+        self.window_mut().ensure_focus();
+    }
+
+    /// Title for the current OS window: `<folder> — DirFleet`.
+    pub fn active_title(&self) -> String {
+        let window = self.window();
+        let active_id = window
+            .dock_state
+            .focused_leaf()
+            .and_then(|path| window.dock_state.iter_leaves().find(|(p, _)| *p == path))
+            .or_else(|| {
+                window
+                    .dock_state
+                    .iter_leaves()
+                    .find(|(_, leaf)| !leaf.tabs().is_empty())
+            })
+            .and_then(|(_, leaf)| leaf.tabs().get(leaf.active.0).copied());
+        let name = active_id
+            .and_then(|id| self.tabs.get(&id))
+            .map(|tab| tab.current_path.get_name_from_path())
+            .filter(|name| !name.is_empty());
+        name.map_or_else(
+            || crate::consts::APP_NAME.to_owned(),
+            |name| format!("{name} — {}", crate::consts::APP_NAME),
+        )
     }
 
     /// Takes the tabs closed since the last call, for the app to release
@@ -885,5 +953,32 @@ mod tests {
         workspace.close_window(second);
         workspace.set_current_window(second);
         assert_eq!(workspace.current_window(), WindowId::MAIN);
+    }
+
+    #[test]
+    fn toggle_split_pane_splits_and_collapses() {
+        let _guard = lock();
+        let mut workspace = Workspace::from_tabs(vec![tab("src")]);
+        assert!(!workspace.is_split());
+        workspace.toggle_split_pane();
+        drain();
+        assert!(workspace.is_split());
+        assert_eq!(workspace.get_tab_ids().len(), 2);
+
+        workspace.toggle_split_pane();
+        drain();
+        assert!(!workspace.is_split());
+        assert_eq!(workspace.get_tab_ids().len(), 1);
+        assert_eq!(workspace.take_retired().len(), 1);
+    }
+
+    #[test]
+    fn active_title_includes_current_folder() {
+        let _guard = lock();
+        let workspace = Workspace::from_tabs(vec![tab("src/app")]);
+        assert_eq!(
+            workspace.active_title(),
+            format!("app — {}", crate::consts::APP_NAME)
+        );
     }
 }

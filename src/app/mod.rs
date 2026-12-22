@@ -1466,6 +1466,12 @@ impl App {
                 ctx.data_set_path(&tab.current_path, view);
                 ActionToPerform::ViewSettingsChanged(DataSource::Local).schedule();
             }
+            Command::ToggleSplitPane => self.tabs.toggle_split_pane(),
+            Command::OpenInTerminal => {
+                if let Some(path) = self.tabs.get_current_path() {
+                    ActionToPerform::OpenInTerminal(path).schedule();
+                }
+            }
             Command::NewTab => {
                 if let Some(path) = self.tabs.get_current_path() {
                     self.tabs.open_in_new_tab(&path);
@@ -1579,6 +1585,11 @@ impl App {
         let window = self.tabs.window_mut();
         window.outer_rect = outer;
         window.content_rect = Some(content);
+        let title = self.tabs.active_title();
+        if self.tabs.window().last_title != title {
+            self.tabs.window_mut().last_title.clone_from(&title);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
         commands::in_window(id, || {
             if self.display_modal.is_none() {
                 self.handle_external_drop(&ctx);
