@@ -809,7 +809,11 @@ impl App {
     /// Prepares external drop state for this frame. Actual folder/pane hit
     /// testing happens in `folder_drop_target` / `pane_drop_target`, and any
     /// unclaimed drop is handled by [`Self::finish_external_drop`].
-    pub(crate) fn handle_external_drop(ctx: &Context) {
+    pub(crate) fn handle_external_drop(
+        ctx: &Context,
+        window: crate::app::dock::WindowId,
+        open_windows: &[crate::app::dock::WindowId],
+    ) {
         clear_drop_target(ctx);
         ctx.data_mut(|data| {
             data.remove::<ExternalHover>(external_hover_id());
@@ -832,7 +836,8 @@ impl App {
             });
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        if !hovering && let Some(hover) = crate::wayland_dnd::hover_state() {
+        if !hovering && let Some(hover) = crate::wayland_dnd::hover_for_window(window, open_windows)
+        {
             ctx.data_mut(|data| {
                 data.insert_temp(external_hover_id(), hover);
             });
@@ -854,11 +859,15 @@ impl App {
             });
         }
         #[cfg(all(unix, not(target_os = "macos")))]
-        if !has_dropped && let Some(drop) = crate::wayland_dnd::take_next_drop() {
+        if !has_dropped
+            && let Some(drop) = crate::wayland_dnd::take_drop_for_window(window, open_windows)
+        {
             ctx.data_mut(|data| {
                 data.insert_temp(pending_external_drop_id(), drop);
             });
         }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = (window, open_windows);
     }
 
     /// Handles an external drop that wasn't claimed by a specific folder row,
@@ -883,27 +892,41 @@ impl App {
                 toast!(Info, "Open a single folder to drop files into it.");
             }
         }
-        if let Some(hover) = ctx.data(|data| data.get_temp::<ExternalHover>(external_hover_id()))
-            && !has_drop_target(ctx)
-        {
-            let folder = self.current_folder();
-            let text = folder.as_ref().map_or_else(
-                || "Open a single folder to drop files".to_owned(),
-                |folder| format!("Drop to copy into {}", display_name(folder)),
-            );
+        if let Some(hover) = ctx.data(|data| data.get_temp::<ExternalHover>(external_hover_id())) {
+            let target = ctx.data(|data| data.get_temp::<ActiveDropTarget>(drop_target_id()));
+            let verb = target
+                .as_ref()
+                .map_or(if hover.moving { "Move" } else { "Copy" }, |t| {
+                    if t.moving { "Move" } else { "Copy" }
+                });
             let rect = ctx.content_rect();
-            let painter = ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::unique("external_drop"),
-            ));
             let accent = egui_mev_theme::Theme::of(ctx)
                 .palette(ctx.global_style().visuals.dark_mode)
                 .accent;
-            painter.rect_stroke(
-                rect.shrink(3.0),
-                6.0,
-                egui::Stroke::new(2.0, accent),
-                egui::StrokeKind::Inside,
+            let text = target.as_ref().map_or_else(
+                || {
+                    let painter = ctx.layer_painter(egui::LayerId::new(
+                        egui::Order::Foreground,
+                        egui::Id::unique("external_drop"),
+                    ));
+                    painter.rect_stroke(
+                        rect.shrink(3.0),
+                        6.0,
+                        egui::Stroke::new(2.0, accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    self.current_folder().map_or_else(
+                        || "Open a single folder to drop files".to_owned(),
+                        |folder| {
+                            format!(
+                                "Drop to {} into {}",
+                                verb.to_lowercase(),
+                                display_name(&folder)
+                            )
+                        },
+                    )
+                },
+                |target| format!("Drop to {} into {}", verb.to_lowercase(), target.label),
             );
             let badge_pos = (hover.pos + egui::vec2(14.0, 14.0)).clamp(
                 rect.min + egui::vec2(8.0, 8.0),
@@ -1430,17 +1453,17 @@ pub fn set_drop_target(ctx: &Context, target: ActiveDropTarget) {
     ctx.data_mut(|data| data.insert_temp(drop_target_id(), target));
 }
 
-pub fn has_drop_target(ctx: &Context) -> bool {
-    ctx.data(|data| {
-        data.get_temp::<ActiveDropTarget>(drop_target_id())
-            .is_some()
-    })
-}
-
 /// Reliable pointer hit-test against `rect`, intersected with `ui.clip_rect()`
 /// so scrolled-off rows under sticky headers never steal drops.
 pub fn pointer_in_rect(ui: &Ui, rect: egui::Rect) -> bool {
-    let Some(pos) = ui.ctx().pointer_latest_pos() else {
+    let pos = ui.ctx().input(|i| {
+        i.pointer.hover_pos().or_else(|| {
+            (i.pointer.primary_down() || i.pointer.any_released())
+                .then(|| i.pointer.latest_pos())
+                .flatten()
+        })
+    });
+    let Some(pos) = pos else {
         return false;
     };
     ui.clip_rect().intersect(rect).contains(pos)

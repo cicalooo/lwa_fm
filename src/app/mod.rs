@@ -675,11 +675,17 @@ impl App {
         crate::watcher::set_repaint_context(&cc.egui_ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            use raw_window_handle::HasDisplayHandle as _;
+            use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
             if let Ok(handle) = cc.display_handle()
                 && let raw_window_handle::RawDisplayHandle::Wayland(wl) = handle.as_raw()
             {
-                crate::wayland_dnd::init(wl.display.as_ptr(), cc.egui_ctx.clone());
+                let main_surface = cc.window_handle().ok().and_then(|win| match win.as_raw() {
+                    raw_window_handle::RawWindowHandle::Wayland(surface) => {
+                        Some(surface.surface.as_ptr())
+                    }
+                    _ => None,
+                });
+                crate::wayland_dnd::init(wl.display.as_ptr(), main_surface, cc.egui_ctx.clone());
             }
         }
 
@@ -1590,7 +1596,14 @@ impl App {
         });
         if focused == Some(true) {
             self.focused_window = id;
+            #[cfg(all(unix, not(target_os = "macos")))]
+            crate::wayland_dnd::note_window_focused(id);
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if ctx.input(|i| i.pointer.hover_pos().is_some()) {
+            crate::wayland_dnd::note_window_pointer(id);
+        }
+        let open_windows = self.tabs.window_ids();
         let window = self.tabs.window_mut();
         window.outer_rect = outer;
         window.content_rect = Some(content);
@@ -1601,7 +1614,7 @@ impl App {
         }
         commands::in_window(id, || {
             if self.display_modal.is_none() {
-                Self::handle_external_drop(&ctx);
+                Self::handle_external_drop(&ctx, id, &open_windows);
             }
             self.render_browser(ui);
             if self.display_modal.is_none() {
@@ -1701,6 +1714,9 @@ impl eframe::App for App {
         let active_directory = self.tabs.get_current_path();
         self.assets
             .set_active_directory(active_directory.as_deref());
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        crate::wayland_dnd::sync_windows(&self.tabs.window_ids());
 
         self.tabs.set_current_window(WindowId::MAIN);
         self.render_window(ui);
