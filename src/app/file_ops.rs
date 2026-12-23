@@ -1580,12 +1580,15 @@ fn try_drop_in_rect(ui: &Ui, rect: egui::Rect, dst: &Path, inset: f32) -> bool {
         .data(|data| data.get_temp::<PendingExternalDrop>(pending_external_drop_id()));
     if let Some(drop) = pending
         && ui.clip_rect().intersect(rect).contains(drop.pos)
-        && !drop_is_pointless(&drop.paths, dst)
     {
         let taken = ui
             .ctx()
             .data_mut(|data| data.remove_temp::<PendingExternalDrop>(pending_external_drop_id()));
-        if let Some(drop) = taken {
+        // A drop with nothing to do ends here too, or the active pane would
+        // take what was dropped on this one.
+        if let Some(drop) = taken
+            && !drop_is_pointless(&drop.paths, dst)
+        {
             let srcs: Vec<PathBuf> = drop
                 .paths
                 .into_iter()
@@ -1766,6 +1769,41 @@ mod tests {
         let problems: Vec<bool> = batch.preview().iter().map(|row| row.2.is_some()).collect();
         assert_eq!(problems, [false, true]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Files dropped from another app onto the pane that already holds them
+    /// must not fall through to the active pane.
+    #[test]
+    fn a_pane_claims_a_drop_that_has_nothing_to_do() {
+        use super::{PendingExternalDrop, pane_drop_target, pending_external_drop_id};
+        let left_over = |pos: egui::Pos2| {
+            let ctx = egui::Context::default();
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    pending_external_drop_id(),
+                    PendingExternalDrop {
+                        paths: vec![PathBuf::from("/right/beta.txt")],
+                        pos,
+                        moving: true,
+                    },
+                );
+            });
+            let pane = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(50.0, 50.0));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(200.0, 200.0),
+                )),
+                ..Default::default()
+            };
+            let mut output =
+                ctx.run_ui(input, |ui| pane_drop_target(ui, pane, Path::new("/right")));
+            output.textures_delta.clear();
+            ctx.data(|data| data.get_temp::<PendingExternalDrop>(pending_external_drop_id()))
+                .is_some()
+        };
+        assert!(!left_over(egui::pos2(40.0, 40.0)));
+        assert!(left_over(egui::pos2(150.0, 150.0)));
     }
 
     use egui::Modifiers;
