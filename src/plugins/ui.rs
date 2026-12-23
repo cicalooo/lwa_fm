@@ -337,10 +337,18 @@ pub fn settings_page(ui: &mut Ui, host: &mut PluginHost, settings: &mut Settings
             });
             let permissions = plugin.permissions();
             if !permissions.is_empty() {
-                let list: Vec<String> = permissions
+                let mut list: Vec<String> = permissions
                     .iter()
                     .map(super::permissions::Permission::describe)
                     .collect();
+                // Most programs can be told to run others, or to change any file.
+                if !plugin.is_bundled()
+                    && permissions
+                        .iter()
+                        .any(|one| matches!(one, super::permissions::Permission::Process(_)))
+                {
+                    list.push("Through a program it runs, it can do anything you can".into());
+                }
                 let waiting = enabled && !approved;
                 group.row("Permissions", Some(&list.join("\n")), |ui| {
                     if waiting {

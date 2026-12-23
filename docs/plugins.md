@@ -72,7 +72,7 @@ Unknown keys are errors, reported with their line.
 | --- | --- |
 | `fs.read` | `dirfleet.fs` reading, `app.system_open` |
 | `fs.write` | `fs.write_text`, `fs.mkdir`, `dirfleet.ops.*` |
-| `process:<name>` | `process.run` of that program, e.g. `process:git` |
+| `process:<name>` | `process.run` of that program, e.g. `process:git`. Most programs can run others or change any file, so this amounts to full access |
 | `ffmpeg` | `dirfleet.ffmpeg.*`, `dirfleet.media.probe` |
 | `clipboard` | `clipboard.set_text` |
 

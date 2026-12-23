@@ -1167,8 +1167,9 @@ fn media_table(lua: &Lua) -> mlua::Result<Table> {
 /// Extensions `app.system_open` refuses: they would run a program, which
 /// needs a `process:` permission instead.
 const RUNNABLE: &[&str] = &[
-    "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "js", "jse", "wsf", "scr", "lnk", "sh", "app",
-    "command",
+    "exe", "bat", "cmd", "com", "msi", "msix", "appx", "ps1", "vbs", "vbe", "js", "jse", "wsf",
+    "wsh", "hta", "scr", "pif", "cpl", "msc", "reg", "lnk", "jar", "py", "pyw", "sh", "run",
+    "desktop", "appimage", "app", "command", "tool", "terminal", "workflow", "pkg",
 ];
 
 fn needs_results_action(lua: &Lua) -> mlua::Result<()> {
@@ -1225,7 +1226,7 @@ fn app_table(lua: &Lua) -> mlua::Result<Table> {
             let path = absolute(&path)?;
             let ext = path
                 .extension()
-                .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+                .map(|ext| ext.to_string_lossy().trim_end().to_ascii_lowercase())
                 .unwrap_or_default();
             if RUNNABLE.contains(&ext.as_str()) {
                 return Err(mlua::Error::runtime(format!(
