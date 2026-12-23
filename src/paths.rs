@@ -38,7 +38,8 @@ pub fn session_settings_file() -> Option<PathBuf> {
     if owns_settings() {
         return Some(file);
     }
-    let copy = file.with_file_name(format!("app-{}.ron", std::process::id()));
+    // Only read at startup, so further copies can share it.
+    let copy = file.with_file_name("app-copy.ron");
     if let Err(error) = std::fs::copy(&file, &copy) {
         log::warn!("Could not read the settings: {error}");
     }
