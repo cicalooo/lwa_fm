@@ -603,3 +603,28 @@ fn a_batch_may_shift_and_swap_names() {
         ["1.txt", "2.txt", "old"]
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_can_be_used_and_survive() {
+    use std::os::unix::ffi::OsStrExt;
+    let raw = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    let sandbox = Sandbox::new("raw_names");
+    fs::create_dir(sandbox.path("dst")).expect("dst");
+    fs::write(sandbox.0.join(raw), "data").expect("write");
+    let listed = sandbox.path("caf\u{FFFD}.txt");
+    let outcome = run(FileOp::Move {
+        srcs: vec![listed],
+        dst: sandbox.path("dst"),
+        policy: ConflictPolicy::KeepBoth,
+    });
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(outcome.created, [sandbox.path("dst/caf\u{FFFD}.txt")]);
+    assert_eq!(read(&sandbox.path("dst").join(raw)), "data");
+    let outcome = run(FileOp::Rename {
+        from: sandbox.path("dst/caf\u{FFFD}.txt"),
+        to: sandbox.path("dst/coffee.txt"),
+    });
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(read(&sandbox.path("dst/coffee.txt")), "data");
+}

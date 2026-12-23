@@ -1290,7 +1290,8 @@ impl App {
                 ctx.data_set_persisted(favorites);
             }
             ActionToPerform::SystemOpen(cow) => {
-                if open::that_detached(cow.as_str()).is_err() {
+                let item = crate::helper::on_disk(Path::new(cow.as_str()));
+                if open::that_detached(item.as_ref()).is_err() {
                     toast!(Error, "Could not open {cow}");
                 } else {
                     open_history::opened(Path::new(cow.as_str()));

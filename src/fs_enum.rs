@@ -219,7 +219,7 @@ pub fn enumerate(dir: &Path, sink: &mut dyn FnMut(&RawEntry<'_>)) -> io::Result<
     }
     #[cfg(not(windows))]
     {
-        enumerate_std(dir, sink)
+        enumerate_std(&crate::helper::on_disk(dir), sink)
     }
 }
 

@@ -25,6 +25,7 @@ const FALLBACK_TERMINALS: &[&str] = &[
 /// Encodes `path` as an RFC 3986 `file://` URI using its raw Unix bytes.
 #[must_use]
 pub fn file_uri(path: &Path) -> String {
+    let path = crate::helper::on_disk(path);
     let bytes = path.as_os_str().as_bytes();
     let mut out = String::with_capacity(7 + bytes.len() + 8);
     out.push_str("file://");
@@ -83,7 +84,8 @@ const fn hex_value(byte: u8) -> Option<u8> {
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| crate::helper::canonical_form(path))
+    let path = crate::helper::on_disk(path);
+    std::fs::canonicalize(&path).unwrap_or_else(|_| crate::helper::canonical_form(&path))
 }
 
 /// Reveals `path` in the system file manager (`FileManager1`, Dolphin, or parent).

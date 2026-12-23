@@ -13,6 +13,7 @@ mod worker;
 pub use naming::{copy_name, is_respelling, unique_name, validate_name};
 pub use worker::{FileOpEvent, Outcome, Worker};
 
+use crate::helper::on_disk;
 use std::path::{Path, PathBuf};
 
 /// What to do when a target name already exists.
@@ -69,6 +70,42 @@ pub enum FileOp {
 }
 
 impl FileOp {
+    /// The same operation with every path as the disk has it; see [`on_disk`].
+    fn on_disk(mut self) -> Self {
+        fn item(path: &mut PathBuf) {
+            *path = on_disk(path).into_owned();
+        }
+        // Doesn't exist yet, so only its folder can be looked up.
+        fn new_item(path: &mut PathBuf) {
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                *path = on_disk(parent).join(name);
+            }
+        }
+        match &mut self {
+            Self::Copy { srcs, dst, .. } | Self::Move { srcs, dst, .. } => {
+                srcs.iter_mut().for_each(item);
+                item(dst);
+            }
+            Self::Trash(paths) | Self::Delete(paths) | Self::Duplicate(paths) => {
+                paths.iter_mut().for_each(item);
+            }
+            Self::Rename { from, to } => {
+                item(from);
+                new_item(to);
+            }
+            Self::RenameMany(pairs) => {
+                for (from, to) in pairs {
+                    item(from);
+                    new_item(to);
+                }
+            }
+            Self::NewFolder { parent } | Self::NewFile { parent } => item(parent),
+            // These hold paths an operation already looked up.
+            Self::RestoreTrashed(_) | Self::PurgeTrashed(_) | Self::EmptyTrash | Self::Undo(_) => {}
+        }
+        self
+    }
+
     /// Every path the operation reads or writes, for finding the operations
     /// that would keep a drive busy. Recycle Bin entries are not listed.
     pub fn paths(&self) -> Vec<&Path> {

@@ -164,7 +164,7 @@ pub fn execute(
         created: Vec::new(),
     };
     let trash_changed = op.changes_trash();
-    let undo = run.op(op);
+    let undo = run.op(op.on_disk());
     Outcome {
         id,
         origin,
@@ -172,8 +172,8 @@ pub fn execute(
         cancelled: cancel.load(Ordering::Relaxed),
         errors: run.errors,
         undo,
-        affected_dirs: run.affected.into_iter().collect(),
-        created: run.created,
+        affected_dirs: run.affected.iter().map(|path| as_listed(path)).collect(),
+        created: run.created.iter().map(|path| as_listed(path)).collect(),
         trash_changed,
     }
 }
@@ -189,6 +189,11 @@ struct Run<'a> {
     errors: Vec<String>,
     affected: BTreeSet<PathBuf>,
     created: Vec<PathBuf>,
+}
+
+/// `path` the way listings spell it; see [`crate::helper::on_disk`].
+fn as_listed(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().as_ref())
 }
 
 fn interrupted() -> io::Error {

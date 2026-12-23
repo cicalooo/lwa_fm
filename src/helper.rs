@@ -1,5 +1,6 @@
 #![allow(clippy::cast_possible_wrap)]
 use std::any::Any;
+use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -95,6 +96,35 @@ pub fn normalize_path_string(path: &Path) -> String {
 #[must_use]
 pub fn canonical_string(path: &Path) -> String {
     canonical_form(path).to_string_lossy().into_owned()
+}
+
+/// The item a listed path stands for. Unix allows names that aren't valid
+/// UTF-8; listings show those with `\u{FFFD}` for the bad bytes, a path that
+/// doesn't exist. Returns `path` itself when nothing, or more than one item,
+/// is listed that way.
+#[must_use]
+pub fn on_disk(path: &Path) -> Cow<'_, Path> {
+    let listed = path.to_str().is_some_and(|path| path.contains('\u{FFFD}'));
+    if !cfg!(unix) || !listed || path.symlink_metadata().is_ok() {
+        return Cow::Borrowed(path);
+    }
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Cow::Borrowed(path);
+    };
+    let parent = on_disk(parent);
+    let direct = parent.join(name);
+    if direct.symlink_metadata().is_ok() {
+        return Cow::Owned(direct);
+    }
+    let mut matches = std::fs::read_dir(&parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy() == name.to_string_lossy());
+    match (matches.next(), matches.next()) {
+        (Some(only), None) => Cow::Owned(only.path()),
+        _ => Cow::Borrowed(path),
+    }
 }
 
 impl<T: AsRef<Path>> PathHelper for T {
@@ -287,6 +317,24 @@ mod path_tests {
             above_root.push("..");
         }
         assert!(canonical_form(&above_root).has_root());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listed_names_lead_to_the_item_on_disk() {
+        use super::on_disk;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::env::temp_dir().join(format!("lwa_on_disk_{}", std::process::id()));
+        let folder = dir.join(OsStr::from_bytes(b"d\xff"));
+        std::fs::create_dir_all(&folder).expect("dir");
+        std::fs::write(folder.join(OsStr::from_bytes(b"a\xe9")), "").expect("write");
+        let listed = dir.join("d\u{FFFD}").join("a\u{FFFD}");
+        assert_eq!(on_disk(&listed), folder.join(OsStr::from_bytes(b"a\xe9")));
+        // Two items look the same: neither is picked.
+        std::fs::write(folder.join(OsStr::from_bytes(b"a\xe8")), "").expect("write");
+        assert_eq!(on_disk(&listed), listed);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
