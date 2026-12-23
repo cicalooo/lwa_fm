@@ -29,9 +29,10 @@ pub fn managed_tool(name: &str) -> Option<PathBuf> {
 pub fn install() -> anyhow::Result<()> {
     let dir = managed_dir().ok_or_else(|| anyhow::anyhow!("No data folder for FFmpeg"))?;
     fs::create_dir_all(&dir)?;
-    let url = ffmpeg_sidecar::download::ffmpeg_download_url()?;
+    let url = download_url()?;
+    let expected = published_sha256(url, &dir)?;
     let archive = download(url, &dir)?;
-    if let Some(expected) = published_sha256(url, &dir) {
+    if let Some(expected) = expected {
         let actual = sha256_hex(&archive)?;
         if !actual.eq_ignore_ascii_case(&expected) {
             let _ = fs::remove_file(&archive);
@@ -47,6 +48,23 @@ pub fn install() -> anyhow::Result<()> {
         anyhow::bail!("FFmpeg archive did not contain ffmpeg");
     }
     Ok(())
+}
+
+/// Where `FFmpeg` comes from. `BtbN` only keeps the newest releases, so the
+/// versioned Linux addresses in `ffmpeg_sidecar` stop working after a while.
+#[cfg(not(test))]
+fn download_url() -> anyhow::Result<&'static str> {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Ok(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+        )
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Ok(
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz",
+        )
+    } else {
+        ffmpeg_sidecar::download::ffmpeg_download_url()
+    }
 }
 
 /// Fetches `url` into `dir` with the system `curl`, keeping the URL's file name.
@@ -143,24 +161,41 @@ fn run(command: &mut std::process::Command) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The SHA-256 the provider publishes next to the archive. Only gyan.dev
-/// (the Windows build) publishes one; other providers return `None`.
+/// The SHA-256 the provider publishes for the archive: gyan.dev (Windows) in a
+/// file next to it, `BtbN` (Linux) in one list for the whole release. `None` for
+/// providers without one, an error when a published one can't be read.
 #[cfg(not(test))]
-fn published_sha256(url: &str, dir: &Path) -> Option<String> {
-    if !url.contains("gyan.dev") {
-        return None;
-    }
-    let checksum_file = download(&format!("{url}.sha256"), dir).ok()?;
-    let text = fs::read_to_string(&checksum_file).ok();
+fn published_sha256(url: &str, dir: &Path) -> anyhow::Result<Option<String>> {
+    let (folder, name) = url.rsplit_once('/').unwrap_or(("", url));
+    let checksum_url = if url.contains("gyan.dev") {
+        format!("{url}.sha256")
+    } else if url.contains("BtbN/FFmpeg-Builds") {
+        format!("{folder}/checksums.sha256")
+    } else {
+        return Ok(None);
+    };
+    let checksum_file = download(&checksum_url, dir)?;
+    let text = fs::read_to_string(&checksum_file);
     let _ = fs::remove_file(&checksum_file);
-    parse_sha256(&text?)
+    parse_sha256(&text?, name)
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("{checksum_url} has no checksum for {name}"))
 }
 
-/// The first 64-hex-digit word of a checksum file.
-fn parse_sha256(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .find(|word| word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
+/// The checksum of `name` in a checksum file: `<64 hex digits>  <name>` lines,
+/// or the digits alone.
+fn parse_sha256(text: &str, name: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        let digest = words
+            .next()
+            .filter(|word| word.len() == 64 && word.chars().all(|c| c.is_ascii_hexdigit()))?;
+        // `*` marks files hashed in binary mode.
+        words
+            .next()
+            .is_none_or(|file| file.trim_start_matches('*') == name)
+            .then(|| digest.to_ascii_lowercase())
+    })
 }
 
 fn sha256_hex(path: &Path) -> std::io::Result<String> {
@@ -190,8 +225,12 @@ mod tests {
     #[test]
     fn checksums_are_parsed_and_computed() {
         let digest = "a".repeat(64);
-        assert_eq!(parse_sha256(&format!("{digest}  file.zip\n")), Some(digest));
-        assert_eq!(parse_sha256("not a checksum"), None);
+        let other = "b".repeat(64);
+        let list = format!("{other}  other.zip\n{digest} *file.zip\n");
+        assert_eq!(parse_sha256(&list, "file.zip"), Some(digest.clone()));
+        assert_eq!(parse_sha256(&list, "missing.zip"), None);
+        assert_eq!(parse_sha256(&digest, "file.zip"), Some(digest));
+        assert_eq!(parse_sha256("not a checksum", "file.zip"), None);
         let path = std::env::temp_dir().join(format!("lwa_fm_sha_{}", std::process::id()));
         std::fs::write(&path, b"abc").expect("write");
         assert_eq!(

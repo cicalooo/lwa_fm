@@ -937,9 +937,6 @@ impl AssetManager {
                 );
             }));
         }
-        #[cfg(not(test))]
-        media::prepare_backend_async();
-
         Self {
             textures: LruCache::new(
                 std::num::NonZero::new(TEXTURE_CAPACITY).expect("TEXTURE_CAPACITY must be > 0"),
