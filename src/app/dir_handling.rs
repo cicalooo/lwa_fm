@@ -17,7 +17,7 @@ use rayon::{
 
 use crate::{
     app::{
-        Data, Search, Sort, database,
+        Data, Search, Sort,
         directory_view_settings::{DirectoryShowHidden, DirectoryViewSettings},
         dock::{CurrentPath, build_collator},
         open_history,
@@ -541,8 +541,7 @@ impl Walk<'_> {
 }
 
 /// Read every root (one level for `depth <= 1`, recursively otherwise) into a
-/// single listing. A single flat root returns the cached listing itself, with
-/// no copying.
+/// single listing.
 #[cfg(test)]
 pub fn read_directory(
     paths: &[PathBuf],
@@ -575,7 +574,7 @@ pub fn read_directory_streaming(
     if depth <= 1 {
         let mut parts: Vec<Arc<Listing>> = roots
             .par_iter()
-            .filter_map(|root| database::read_dir(root))
+            .filter_map(|root| Listing::read(root).map(Arc::new))
             .collect();
         let listing = match parts.len() {
             0 => Arc::default(),
@@ -882,6 +881,22 @@ mod tests {
 
     fn identity(listing: &Listing) -> Vec<u32> {
         (0..listing.len() as u32).collect()
+    }
+
+    #[test]
+    fn a_file_that_grew_lists_with_its_new_size() {
+        let dir = std::env::temp_dir().join(format!("lwa_grown_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let size = || {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let listing = super::read_directory(std::slice::from_ref(&dir), 1, true, &cancel);
+            listing.meta(0).size
+        };
+        std::fs::write(dir.join("log.txt"), "1").expect("write");
+        assert_eq!(size(), 1);
+        std::fs::write(dir.join("log.txt"), "123456").expect("write");
+        assert_eq!(size(), 6);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

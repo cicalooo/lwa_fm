@@ -4,7 +4,6 @@ use crate::{
     fs_enum::{EntryName, enumerate, enumerate_std},
     helper::{PathHelper, canonical_string},
 };
-use bincode::{Decode, Encode};
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
@@ -13,15 +12,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Bumped whenever the persisted [`Listing`] encoding changes, so stale cache
-/// records decode as a version mismatch instead of garbage.
-const LISTING_FORMAT_VERSION: u8 = 4;
 /// Below this many entries the rayon dispatch costs more than it saves.
 const PARALLEL_THRESHOLD: usize = 2048;
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, Decode, Encode, Hash,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, Hash)]
 pub enum EntryType {
     File,
     Directory,
@@ -64,7 +58,7 @@ impl From<FileType> for EntryType {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Decode, Encode, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Hash)]
 pub struct DirEntryMetaData {
     pub entry_type: EntryType,
     pub created_at: TimestampSeconds,
@@ -83,19 +77,7 @@ pub struct DirEntryMetaData {
 
 /// Compact copy of the platform file attributes a listing needs.
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Deserialize,
-    Serialize,
-    Decode,
-    Encode,
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize,
 )]
 pub struct EntryFlags(u8);
 
@@ -240,7 +222,7 @@ impl From<std::fs::Metadata> for DirEntryMetaData {
 /// An owned entry, for the few places that must keep one beyond the listing it
 /// came from (rename modal, inspector, tests). Rows are rendered from
 /// [`EntryRef`]s that borrow the shared [`Listing`] instead.
-#[derive(Debug, Clone, Serialize, Deserialize, Decode, Encode)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirEntry {
     pub meta: DirEntryMetaData,
     pub dir: Arc<str>,
@@ -396,7 +378,7 @@ impl EntryRef<'_> {
 }
 
 /// ICU collation keys for every entry, stored in one arena.
-#[derive(Debug, Clone, Default, Encode, Decode)]
+#[derive(Debug, Clone, Default)]
 pub struct SortKeys {
     bytes: Vec<u8>,
     ofs: Vec<u32>,
@@ -451,9 +433,8 @@ impl SortKeys {
 /// Columnar, arena-backed directory listing.
 ///
 /// All names live in one `String`; metadata lives in one `Vec`. A listing is
-/// immutable once built and shared through an [`Arc`] between the directory
-/// cache and every tab showing it, so a cache hit is an `Arc::clone`. Tabs keep
-/// sort order and filter results as `u32` index permutations over it.
+/// immutable once built and shared through an [`Arc`]. Tabs keep sort order and
+/// filter results as `u32` index permutations over it.
 #[derive(Clone, Default)]
 pub struct Listing {
     dirs: Vec<Arc<str>>,
@@ -498,26 +479,6 @@ impl FoldedNames {
     pub fn is_ascii(&self, index: usize) -> bool {
         self.ascii[index]
     }
-}
-
-#[derive(Encode)]
-struct StoredListingRef<'a> {
-    dirs: Vec<&'a str>,
-    names: &'a str,
-    name_ofs: &'a [u32],
-    dir_idx: &'a [u32],
-    meta: &'a [DirEntryMetaData],
-    sort_keys: Option<&'a SortKeys>,
-}
-
-#[derive(Decode)]
-struct StoredListing {
-    dirs: Vec<String>,
-    names: String,
-    name_ofs: Vec<u32>,
-    dir_idx: Vec<u32>,
-    meta: Vec<DirEntryMetaData>,
-    sort_keys: Option<SortKeys>,
 }
 
 /// Incremental [`Listing`] construction.
@@ -704,24 +665,6 @@ impl Listing {
         (self.dirs.len() == 1).then(|| &self.dirs[0])
     }
 
-    /// Rough heap footprint, for byte-budgeted caches.
-    #[must_use]
-    pub fn approx_bytes(&self) -> usize {
-        self.names.capacity()
-            + self.name_ofs.capacity() * 4
-            + self.dir_idx.capacity() * 4
-            + self.meta.capacity() * std::mem::size_of::<DirEntryMetaData>()
-            + self
-                .sort_keys
-                .get()
-                .map_or(0, |keys| keys.bytes.capacity() + keys.ofs.capacity() * 4)
-            + self
-                .dirs
-                .iter()
-                .map(|dir| dir.len() + std::mem::size_of::<Arc<str>>())
-                .sum::<usize>()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = EntryRef<'_>> {
         (0..self.len()).map(|index| self.entry(index))
     }
@@ -763,8 +706,8 @@ impl Listing {
 
     /// Read one directory with the bulk enumerator, falling back to
     /// `std::fs::read_dir` on volumes that reject it. Collation keys are built
-    /// eagerly here (on the background thread, in parallel for large
-    /// directories) so they are persisted with the cache entry.
+    /// eagerly here, on the background thread, in parallel for large
+    /// directories.
     #[must_use]
     pub fn read(dir: &Path) -> Option<Self> {
         let dir_name: Arc<str> = Arc::from(dir.to_full_path_string());
@@ -825,7 +768,7 @@ impl Listing {
     }
 
     /// Apply watcher changes to a single-directory listing, producing a new
-    /// listing (the original may be shared with the cache and other tabs).
+    /// listing (the original may still be in use elsewhere).
     /// Existing collation keys are carried over rather than recomputed.
     /// Returns `None` if nothing changed.
     #[must_use]
@@ -903,55 +846,6 @@ impl Listing {
         }
         Some(builder.finish())
     }
-
-    pub fn encode(&self) -> Option<Vec<u8>> {
-        let stored = StoredListingRef {
-            dirs: self.dirs.iter().map(AsRef::as_ref).collect(),
-            names: &self.names,
-            name_ofs: &self.name_ofs,
-            dir_idx: &self.dir_idx,
-            meta: &self.meta,
-            sort_keys: self.sort_keys.get(),
-        };
-        bincode::encode_to_vec(
-            (LISTING_FORMAT_VERSION, stored),
-            bincode::config::standard(),
-        )
-        .ok()
-    }
-
-    #[must_use]
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let ((version, stored), _): ((u8, StoredListing), _) =
-            bincode::decode_from_slice(bytes, bincode::config::standard()).ok()?;
-        if version != LISTING_FORMAT_VERSION
-            || stored.name_ofs.len() != stored.meta.len() + 1
-            || stored.dirs.is_empty()
-            || stored.name_ofs.last().copied() != Some(stored.names.len() as u32)
-            || !(stored.dir_idx.is_empty() || stored.dir_idx.len() == stored.meta.len())
-            || stored
-                .name_ofs
-                .iter()
-                .any(|&ofs| !stored.names.is_char_boundary(ofs as usize))
-        {
-            return None;
-        }
-        let listing = Self {
-            dirs: stored.dirs.into_iter().map(Arc::from).collect(),
-            names: stored.names,
-            name_ofs: stored.name_ofs,
-            dir_idx: stored.dir_idx,
-            meta: stored.meta,
-            sort_keys: OnceLock::new(),
-            folded: OnceLock::new(),
-        };
-        if let Some(keys) = stored.sort_keys
-            && keys.ofs.len() == listing.len() + 1
-        {
-            _ = listing.sort_keys.set(keys);
-        }
-        Some(listing)
-    }
 }
 
 #[cfg(test)]
@@ -990,38 +884,6 @@ mod tests {
         assert_eq!(listing.dirs().len(), 2);
         assert_eq!(listing.dir(1).as_ref(), entries[1].dir.as_ref());
         assert_eq!(listing.dir(2).as_ref(), entries[0].dir.as_ref());
-    }
-
-    #[test]
-    fn encode_round_trips_with_sort_keys() {
-        let listing = listing_of(&["b", "a", "ż"]);
-        let _ = listing.sort_keys();
-        let decoded = Listing::decode(&listing.encode().expect("encode")).expect("decode");
-        assert_eq!(decoded.len(), 3);
-        assert_eq!(decoded.name(2), "ż");
-        assert!(decoded.sort_keys.get().is_some());
-        assert_eq!(decoded.sort_keys().get(1), listing.sort_keys().get(1));
-        assert!(Listing::decode(b"garbage").is_none());
-    }
-
-    #[test]
-    fn encode_keeps_flags_and_file_ids_and_rejects_old_versions() {
-        let mut entry = DirEntry::test_new("/a/hidden.txt");
-        entry.meta.flags = EntryFlags::HIDDEN.union(EntryFlags::READONLY);
-        entry.meta.file_id = 0x1234_5678_9abc;
-        let listing = Listing::from_entries(&[entry]);
-        let bytes = listing.encode().expect("encode");
-        let decoded = Listing::decode(&bytes).expect("decode");
-        assert_eq!(
-            decoded.meta(0).flags,
-            EntryFlags::HIDDEN.union(EntryFlags::READONLY)
-        );
-        assert!(decoded.meta(0).flags.is_hidden());
-        assert_eq!(decoded.meta(0).file_id, 0x1234_5678_9abc);
-        // A record written by the previous format version is discarded.
-        let mut old = bytes;
-        old[0] = LISTING_FORMAT_VERSION - 1;
-        assert!(Listing::decode(&old).is_none());
     }
 
     #[test]

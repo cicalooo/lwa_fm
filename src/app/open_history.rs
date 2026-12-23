@@ -1,8 +1,8 @@
 //! Files opened from the app: when they were last opened and how often.
 //!
 //! The filesystem's last access time misses opens made within an hour of the
-//! previous access (NTFS only writes it once per hour) and cached listings keep
-//! the old value, so "Date opened" combines it with this history.
+//! previous access (NTFS only writes it once per hour), so "Date opened"
+//! combines it with this history.
 use crate::data::{files::EntryRef, time::TimestampSeconds};
 use crate::helper::canonical_form;
 use bincode::{Decode, Encode};
@@ -161,7 +161,7 @@ impl OpenHistory {
 
 static HISTORY: LazyLock<RwLock<OpenHistory>> = LazyLock::new(|| {
     #[cfg(not(test))]
-    let tree = crate::app::database::SLED_DIRS
+    let tree = crate::app::database::DATABASE
         .open_tree("open_history")
         .ok();
     // Tests never touch the real history.

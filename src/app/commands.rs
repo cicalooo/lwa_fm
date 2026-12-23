@@ -101,8 +101,6 @@ pub enum TabAction {
     Restore(crate::app::history::HistoryEntry),
     /// Request a refresh of the currently displayed files.
     RequestFilesRefresh,
-    /// Force a full refresh: invalidates sled cache and re-reads from filesystem.
-    ForceRefresh,
     /// Request a sort of the currently displayed files.
     FilesSort,
     /// `SearchInFavorites`
@@ -282,7 +280,6 @@ impl From<&ActionToPerform> for Cow<'static, str> {
                 TabAction::ChangePaths(_) => Cow::Borrowed("Open"),
                 TabAction::Restore(_) => Cow::Borrowed("Go to"),
                 TabAction::RequestFilesRefresh => Cow::Borrowed("Refresh"),
-                TabAction::ForceRefresh => Cow::Borrowed("Force refresh"),
                 TabAction::FilesSort => Cow::Borrowed("Sort"),
                 TabAction::SearchInFavorites(favorites) => {
                     if *favorites {

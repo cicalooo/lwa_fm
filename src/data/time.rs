@@ -76,19 +76,7 @@ impl From<TimestampSeconds> for Duration {
 }
 
 #[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Default,
-    Hash,
-    Deserialize,
-    Serialize,
-    Decode,
-    Encode,
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash, Deserialize, Serialize,
 )]
 pub enum ElapsedTime {
     #[default]

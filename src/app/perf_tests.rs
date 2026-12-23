@@ -100,41 +100,8 @@ fn perf_listing_pipeline() {
     let count = perf_count(20_000);
     let dir = flat_fixture(count);
 
-    report(
-        "read_dir+build (uncached)",
-        count,
-        median(5, || Listing::read(&dir)),
-    );
+    report("read_dir+build", count, median(5, || Listing::read(&dir)));
     let listing = Listing::read(&dir).expect("read perf fixture");
-    report(
-        "encode (cache write)",
-        count,
-        median(9, || listing.encode()),
-    );
-    let encoded = listing.encode().expect("encode perf listing");
-    report(
-        "decode (persistent cache hit)",
-        count,
-        median(9, || Listing::decode(&encoded)),
-    );
-    {
-        let db_dir = std::env::temp_dir().join(format!("lwa_fm_perf_sled_{}", std::process::id()));
-        let db = sled::open(&db_dir).expect("open perf sled");
-        db.insert(b"listing", encoded.as_slice())
-            .expect("sled insert");
-        report(
-            "sled get + decode",
-            count,
-            median(9, || {
-                db.get(b"listing")
-                    .ok()
-                    .flatten()
-                    .and_then(|bytes| Listing::decode(&bytes))
-            }),
-        );
-        drop(db);
-        let _ = std::fs::remove_dir_all(db_dir);
-    }
     report(
         "concat (multi-root copy)",
         count,

@@ -38,7 +38,7 @@ Every folder is named after the app id, `io.github.leinnan.dirfleet`, shown belo
 | Plugin data | `~/.local/share/<id>/plugin-data` | `~/Library/Application Support/<id>/plugin-data` | `%APPDATA%\<id>\data\plugin-data` |
 | Downloaded FFmpeg | `~/.local/share/<id>/ffmpeg` | `~/Library/Application Support/<id>/ffmpeg` | `%LOCALAPPDATA%\<id>\data\ffmpeg` |
 | Thumbnail cache | `~/.cache/<id>/thumbnails` | `~/Library/Caches/<id>/thumbnails` | `%LOCALAPPDATA%\<id>\cache\thumbnails` |
-| Directory cache, open history and chosen thumbnails | `~/.local/share/<id>/dirs` | `~/Library/Application Support/<id>/dirs` | `%APPDATA%\<id>\data\dirs` |
+| Open history and chosen thumbnails | `~/.local/share/<id>/dirs` | `~/Library/Application Support/<id>/dirs` | `%APPDATA%\<id>\data\dirs` |
 
 Files in the folders older versions used are moved here at startup.
 

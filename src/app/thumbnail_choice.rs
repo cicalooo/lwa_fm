@@ -103,7 +103,7 @@ impl Choices {
 
 static CHOICES: LazyLock<RwLock<Choices>> = LazyLock::new(|| {
     #[cfg(not(test))]
-    let tree = crate::app::database::SLED_DIRS
+    let tree = crate::app::database::DATABASE
         .open_tree("thumbnail_choice")
         .ok();
     // Tests never touch the real choices.

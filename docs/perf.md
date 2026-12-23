@@ -12,8 +12,7 @@ Windows 11, NTFS SSD. "Before" = after Phase 0 build settings only.
 | Measurement | n | Before | After |
 |---|---|---|---|
 | `read_directory` depth 5 (deep search) | 39.8k | 672 ms | **7.7 ms** |
-| Persistent cache hit (sled get + decode) | 20k | 0.61 ms ¹ | **0.27 ms** |
-| Uncached read_dir + build | 20k | 12.9 ms | 15.5 ms ² |
+| read_dir + build | 20k | 12.9 ms | 15.5 ms ¹ |
 | Sort Name / Size / Modified | 20k | 0.55 / 0.50 / 0.71 ms | **0.13 / 0.03 / 0.32 ms** |
 | Filter, ASCII query | 20k | 6.0 ms | **0.19 ms** |
 | Filter, Unicode query | 20k | 16.0 ms | **0.16 ms** |
@@ -23,15 +22,13 @@ Windows 11, NTFS SSD. "Before" = after Phase 0 build settings only.
 | Icons frame, all selected | 100k | 4.4 ms | **0.32 ms** |
 | JPEG thumbnail, 12 MP → 160 px | 1 | 44 ms | **23 ms** |
 
-¹ Previously the copy out of the in-memory cache alone; a hit is now an `Arc` clone.
-² Within noise of the old path; this read also builds the collation keys that
-are persisted with the cache entry.
+¹ Within noise of the old path; this read also builds the collation keys.
 
 ## Decisions taken from measurements
 
-- **Persistent cache kept on sled.** A hit (0.27 ms) is ~60× faster than a cold
-  read; sled's own get adds ~13 µs, so replacing it (redb/rkyv) would not be
-  measurable.
+- **Folder listings are not cached.** Only the folder's modified time could
+  tell a stale copy apart, and writing to a file doesn't change it, so sizes
+  and dates went stale. A read takes milliseconds on a background thread.
 - **Windows Shell thumbnails only for video posters.** For images a cache-miss
   probe costs ~7 ms and a cold generation ~90 ms, versus 23 ms for the
   DCT-scaled decoder; for video it replaces an ffmpeg process. The quick
@@ -60,7 +57,7 @@ off Windows). Same machine and fixtures as above.
 | Measurement | n | Before | After |
 |---|---|---|---|
 | Enumerate only (count entries) | 20k | 9.0 ms (std) | **3.7 ms** |
-| Uncached read_dir + build | 20k | 15.5 ms | **8.3 ms** |
+| read_dir + build | 20k | 15.5 ms | **8.3 ms** |
 | `read_directory` depth 5, app pool | 39.8k | 26.9 ms (2 threads) | **10.1 ms** (8 threads) |
 | `read_directory` depth 5, global pool | 39.8k | 7.7 ms | 7.3 ms |
 
@@ -77,8 +74,7 @@ global rayon pool, which the app does not use for walks.
 - **Attributes are kept** (`EntryFlags` on every row, plus the file id).
   "Hidden" now follows Explorer: the hidden or system attribute, as well as the
   existing `.`/`$` name rule. With hidden files off, deep searches skip
-  `AppData`, `ProgramData`, `$RECYCLE.BIN` and similar. The cache format
-  version was bumped, so old records are re-read once.
+  `AppData`, `ProgramData`, `$RECYCLE.BIN` and similar.
 - **Walk pool sized to the machine** (`available_parallelism`, clamped to
   2..8) instead of a fixed 2 threads. It stays separate from the global rayon
   pool, which the UI thread uses for sorting and filtering.

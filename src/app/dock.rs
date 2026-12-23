@@ -335,7 +335,7 @@ impl CurrentPath {
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct TabData {
-    /// Shared, immutable listing (also held by the directory cache).
+    /// Shared, immutable listing.
     pub listing: Arc<Listing>,
     /// Display order: indices into `listing`.
     pub order: Vec<u32>,

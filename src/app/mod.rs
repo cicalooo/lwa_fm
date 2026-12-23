@@ -26,6 +26,7 @@ mod breadcrumbs;
 mod central_panel;
 pub mod command_palette;
 pub mod commands;
+#[cfg(not(test))]
 pub mod database;
 pub mod dir_handling;
 pub mod directory_path_info;
@@ -358,7 +359,6 @@ impl App {
 
         self.assets
             .invalidate_directories(ready_structural.iter().cloned());
-        crate::app::database::invalidate_dirs(ready_structural.iter().cloned());
         let refreshed: Vec<PathBuf> = ready_structural.iter().cloned().collect();
         self.plugins.folders_changed(&refreshed);
         if self.plugins.wants("fs_changed") {
@@ -395,9 +395,8 @@ impl App {
         }
     }
 
-    /// Route a watcher batch grouped by parent. Each tab and the persistent
-    /// directory cache see one mutation per parent, followed by one sort/filter
-    /// and one asynchronous cache write.
+    /// Route a watcher batch grouped by parent. Each tab sees one mutation per
+    /// parent, followed by one sort/filter.
     fn route_file_changes(
         &mut self,
         file_changes: Vec<crate::watcher::ResolvedChange>,
@@ -415,7 +414,6 @@ impl App {
         for (parent, changes) in by_parent {
             self.assets
                 .invalidate_files(changes.iter().map(|change| change.path.clone()));
-            crate::app::database::apply_file_changes(parent.clone(), changes.clone());
             self.plugins.folders_changed(std::slice::from_ref(&parent));
             self.apply_file_changes_to_tabs(&parent, &changes, ctx, degraded_structural);
         }
@@ -473,7 +471,7 @@ impl App {
                 let settings =
                     ctx.data_get_path_or_persisted::<DirectoryViewSettings>(&tab.current_path);
                 if settings.data.sorting == Sort::Accessed || tab.filters_by_opening() {
-                    TabAction::ForceRefresh.schedule_tab(tab.id);
+                    TabAction::RequestFilesRefresh.schedule_tab(tab.id);
                 }
             }
         }
@@ -855,36 +853,6 @@ impl App {
                         };
                         tab.update_settings(ctx);
                         tab.update_visible_entries();
-                    }
-                    commands::TabAction::ForceRefresh => {
-                        #[cfg(feature = "profiling")]
-                        puffin::profile_scope!("lwa_fm::handle_action::ForceRefresh");
-                        // Invalidate sled cache for all watched directories
-                        let force_dirs: Vec<PathBuf> = {
-                            #[cfg(feature = "profiling")]
-                            puffin::profile_scope!(
-                                "lwa_fm::handle_action::ForceRefresh::collect_dirs"
-                            );
-                            let Some(tab) = self.tabs.get_tab_by_id(tab_id) else {
-                                return;
-                            };
-                            let mut dirs: Vec<PathBuf> = tab.current_path.get_paths();
-                            if let Some(search) = &tab.search {
-                                dirs.extend(search.extra_dirs().cloned());
-                                dirs.sort();
-                                dirs.dedup();
-                            }
-                            dirs
-                        };
-                        crate::app::database::invalidate_dirs(force_dirs);
-                        // Fall through to normal refresh
-                        self.handle_action(
-                            ctx,
-                            ActionToPerform::TabAction(
-                                TabTarget::TabWithId(tab_id),
-                                TabAction::RequestFilesRefresh,
-                            ),
-                        );
                     }
                     commands::TabAction::RequestFilesRefresh => {
                         #[cfg(feature = "profiling")]
@@ -1377,7 +1345,7 @@ impl App {
                     action.schedule();
                 }
             }
-            Command::Refresh => TabAction::ForceRefresh.schedule_active_tab(),
+            Command::Refresh => TabAction::RequestFilesRefresh.schedule_active_tab(),
             Command::FocusSearch => {
                 let Some(tab) = self.tabs.get_current_tab() else {
                     return;
