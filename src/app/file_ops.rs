@@ -14,7 +14,7 @@ use crate::fileops::{
 use crate::helper::DataHolder;
 use crate::toast;
 use egui::{Context, Ui};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -192,17 +192,21 @@ impl BatchRename {
                 }
             })
             .collect();
+        let mut uses: HashMap<&str, usize> = HashMap::new();
+        for name in &names {
+            *uses.entry(name).or_default() += 1;
+        }
+        let renamed: HashSet<&Path> = self.paths.iter().map(PathBuf::as_path).collect();
         self.paths
             .iter()
             .zip(&names)
             .map(|(path, name)| {
                 let target = path.with_file_name(name);
                 let problem = fileops::validate_name(name).err().or_else(|| {
-                    if names.iter().filter(|other| *other == name).count() > 1 {
+                    if uses[name.as_str()] > 1 {
                         Some("Two items would get this name.")
-                    } else if target != *path
+                    } else if !renamed.contains(target.as_path())
                         && target.symlink_metadata().is_ok()
-                        && !self.paths.contains(&target)
                     {
                         Some("An item with this name already exists.")
                     } else {
@@ -446,14 +450,18 @@ impl App {
                     }
                 }
                 ui.separator();
-                egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .show(ui, |ui| {
+                let row_height = ui.spacing().interact_size.y;
+                egui::ScrollArea::vertical().max_height(260.0).show_rows(
+                    ui,
+                    row_height,
+                    preview.len(),
+                    |ui, rows| {
                         egui::Grid::new("batch_preview")
                             .num_columns(3)
                             .striped(true)
+                            .start_row(rows.start)
                             .show(ui, |ui| {
-                                for (path, name, problem) in &preview {
+                                for (path, name, problem) in &preview[rows] {
                                     ui.label(display_name(path));
                                     ui.label(ui::glyph(lucide_icons::Icon::ArrowRight));
                                     match problem {
@@ -468,7 +476,8 @@ impl App {
                                     ui.end_row();
                                 }
                             });
-                    });
+                    },
+                );
                 ui.separator();
                 if problems > 0 {
                     ui.colored_label(
@@ -1740,6 +1749,23 @@ mod tests {
         batch.find = ".jpg".into();
         batch.replace = ".jpeg".into();
         assert_eq!(batch.preview()[0].1, "a.jpeg");
+    }
+
+    #[test]
+    fn a_batch_may_take_over_its_own_names_but_no_others() {
+        let dir = std::env::temp_dir().join(format!("lwa_batch_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let paths = ["1.txt", "2.txt", "3.txt"].map(|name| dir.join(name));
+        for path in &paths {
+            std::fs::write(path, "").expect("write");
+        }
+        let mut batch = BatchRename::new(paths[..2].to_vec());
+        batch.mode = BatchMode::Pattern;
+        batch.pattern = "{n}{ext}".into();
+        batch.start = 2;
+        let problems: Vec<bool> = batch.preview().iter().map(|row| row.2.is_some()).collect();
+        assert_eq!(problems, [false, true]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     use egui::Modifiers;
