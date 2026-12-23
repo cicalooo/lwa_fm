@@ -1,7 +1,7 @@
 //! Background execution of [`FileOp`]s.
 
 use super::{ConflictPolicy, FileOp, Origin, Undo, copy_name, display_name, unique_name};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -218,6 +218,24 @@ pub(super) fn remove_any(path: &Path) -> io::Result<()> {
     }
 }
 
+const KEEPS_FOLDER: &str = "a folder with this name exists and won't be replaced by a file";
+
+/// Has `write` make the new item under a temporary name next to `target`, then
+/// renames it over `target`, so a failure or a cancel leaves the old file as
+/// it was.
+fn put_in_place(target: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let dir = target.parent().unwrap_or_else(|| Path::new(""));
+    // Several copies of the app may write to one folder; within one, a single
+    // thread does all the copying.
+    let name = format!(".dirfleet-{}.part", std::process::id());
+    let part = unique_name(dir, &name, false);
+    let result = write(&part).and_then(|()| fs::rename(&part, target));
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result
+}
+
 /// Best effort: some volumes can't hold every attribute, and the contents
 /// are what matters most.
 #[cfg(target_os = "macos")]
@@ -237,6 +255,17 @@ fn tree_size(path: &Path) -> u64 {
         .filter(std::fs::Metadata::is_file)
         .map(|meta| meta.len())
         .sum()
+}
+
+/// The path as the disk spells it, so names that differ only in letter case
+/// compare equal where the disk treats them as one.
+fn identity(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether both paths lead to the same item, also through links.
+fn is_same_item(a: &Path, b: &Path) -> bool {
+    a == b || identity(a) == identity(b)
 }
 
 /// Whether `inner` is `outer` or inside it.
@@ -301,28 +330,41 @@ impl Run<'_> {
                 None
             }
             FileOp::Rename { from, to } => self.rename(&from, &to),
-            FileOp::RenameMany(pairs) => self.rename_many(&pairs),
+            FileOp::RenameMany(pairs) => self.relocate(&pairs),
             FileOp::NewFolder { parent } => self.create(&parent, true),
             FileOp::NewFile { parent } => self.create(&parent, false),
             FileOp::Undo(undo) => self.undo(undo),
         }
     }
 
-    /// Where `src` should go inside `dst`, or `None` to skip it.
-    fn target_for(src: &Path, dst: &Path, policy: ConflictPolicy, moving: bool) -> Option<PathBuf> {
-        let name = src.file_name()?.to_string_lossy().into_owned();
-        if src.parent() == Some(dst) {
+    /// Where `src` should go inside `dst`, or `None` to skip it. `written`
+    /// holds what this operation already put there: the user's answer to a
+    /// conflict is about older items, so those are never replaced or skipped.
+    fn target_for(
+        src: &Path,
+        dst: &Path,
+        policy: ConflictPolicy,
+        moving: bool,
+        written: &HashSet<PathBuf>,
+    ) -> Option<PathBuf> {
+        let name = src.file_name()?;
+        if src.parent().is_some_and(|parent| is_same_item(parent, dst)) {
             // Moving into its own folder does nothing; copying makes "- Copy".
-            return (!moving).then(|| copy_name(dst, &name, is_folder(src)));
+            return (!moving).then(|| copy_name(dst, name, is_folder(src)));
         }
-        let target = dst.join(&name);
+        let target = dst.join(name);
         if !exists(&target) {
             return Some(target);
         }
+        let policy = if written.contains(&identity(&target)) {
+            ConflictPolicy::KeepBoth
+        } else {
+            policy
+        };
         match policy {
             ConflictPolicy::Replace => Some(target),
             ConflictPolicy::Skip => None,
-            ConflictPolicy::KeepBoth => Some(unique_name(dst, &name, is_folder(src))),
+            ConflictPolicy::KeepBoth => Some(unique_name(dst, name, is_folder(src))),
         }
     }
 
@@ -340,6 +382,7 @@ impl Run<'_> {
             srcs.iter().map(|src| tree_size(src)).sum()
         };
         let mut moved = Vec::new();
+        let mut written = HashSet::new();
         for src in srcs {
             if self.cancelled() {
                 break;
@@ -352,7 +395,7 @@ impl Run<'_> {
                 ));
                 continue;
             }
-            let Some(target) = Self::target_for(src, dst, policy, moving) else {
+            let Some(target) = Self::target_for(src, dst, policy, moving, &written) else {
                 continue;
             };
             let replacing = exists(&target);
@@ -362,6 +405,7 @@ impl Run<'_> {
             } else {
                 self.copy_item(src, &target)
             };
+            written.insert(identity(&target));
             match result {
                 Ok(()) if moving => {
                     self.done += 1;
@@ -408,19 +452,28 @@ impl Run<'_> {
             self.progress(src, false);
             return Ok(());
         }
+        let replacing = exists(target);
+        // Two links to one place are separate items.
+        let both_links = src.is_symlink() && target.is_symlink();
+        if replacing && !both_links && is_same_item(src, target) {
+            return Err(io::Error::other("this is the item it would replace"));
+        }
         // Links are copied as links, so bundles keep `Versions/Current` and
         // the like instead of growing duplicate trees.
         #[cfg(unix)]
         if fs::symlink_metadata(src)?.file_type().is_symlink() {
-            if exists(target) {
-                remove_any(target)?;
+            if replacing && target.symlink_metadata()?.is_dir() {
+                return Err(io::Error::other(KEEPS_FOLDER));
             }
-            return std::os::unix::fs::symlink(fs::read_link(src)?, target);
+            let link = fs::read_link(src)?;
+            return put_in_place(target, |part| std::os::unix::fs::symlink(link, part));
         }
         let meta = fs::metadata(src)?;
         if meta.is_dir() {
-            if exists(target) && !is_dir(target) {
-                fs::remove_file(target)?;
+            if replacing && !is_dir(target) {
+                return Err(io::Error::other(
+                    "a file with this name is in the way of the folder",
+                ));
             }
             fs::create_dir_all(target)?;
             for entry in fs::read_dir(src)? {
@@ -431,18 +484,22 @@ impl Run<'_> {
             #[cfg(target_os = "macos")]
             copy_metadata(src, target);
             fs::set_permissions(target, meta.permissions())
+        } else if !meta.is_file() {
+            // Reading a pipe or a device can block forever.
+            Err(io::Error::other(
+                "pipes, sockets and devices can't be copied",
+            ))
+        } else if is_dir(target) {
+            Err(io::Error::other(KEEPS_FOLDER))
         } else {
-            if is_dir(target) {
-                fs::remove_dir_all(target)?;
-            }
             self.copy_file(src, target, &meta)
         }
     }
 
     fn copy_file(&mut self, src: &Path, target: &Path, meta: &fs::Metadata) -> io::Result<()> {
-        let result = (|| {
-            let mut reader = File::open(src)?;
-            let mut writer = File::create(target)?;
+        let mut reader = File::open(src)?;
+        put_in_place(target, |part| {
+            let mut writer = File::create_new(part)?;
             let mut buffer =
                 vec![0; CHUNK.min(usize::try_from(meta.len()).unwrap_or(CHUNK).max(1))];
             loop {
@@ -462,14 +519,9 @@ impl Run<'_> {
             }
             drop(writer);
             #[cfg(target_os = "macos")]
-            copy_metadata(src, target);
-            fs::set_permissions(target, meta.permissions())
-        })();
-        if result.is_err() {
-            // Don't leave a partial copy behind.
-            let _ = fs::remove_file(target);
-        }
-        result
+            copy_metadata(src, part);
+            fs::set_permissions(part, meta.permissions())
+        })
     }
 
     fn duplicate(&mut self, srcs: &[PathBuf]) -> Option<Undo> {
@@ -481,7 +533,7 @@ impl Run<'_> {
             let (Some(parent), Some(name)) = (src.parent(), src.file_name()) else {
                 continue;
             };
-            let target = copy_name(parent, &name.to_string_lossy(), is_folder(src));
+            let target = copy_name(parent, name, is_folder(src));
             self.touch_parent(src);
             match self.copy_item(src, &target) {
                 Ok(()) => self.created.push(target),
@@ -560,23 +612,69 @@ impl Run<'_> {
         }
     }
 
-    fn rename_many(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Option<Undo> {
+    /// Moves each `.0` to `.1`, never over an existing item.
+    fn relocate(&mut self, pairs: &[(PathBuf, PathBuf)]) -> Option<Undo> {
         self.total = pairs.len() as u64;
+        // Names another item in the batch takes over are freed first, so
+        // 1→2, 2→3 and swaps work in any order.
+        let wanted: HashSet<&Path> = pairs
+            .iter()
+            .filter(|(from, to)| from != to)
+            .map(|(_, to)| to.as_path())
+            .collect();
+        let mut parked: HashMap<&Path, PathBuf> = HashMap::new();
+        for (index, (from, to)) in pairs.iter().enumerate() {
+            if from != to
+                && wanted.contains(from.as_path())
+                && let Some(dir) = from.parent()
+            {
+                let name = format!(".dirfleet-{}-{index}.part", std::process::id());
+                let aside = unique_name(dir, &name, true);
+                if fs::rename(from, &aside).is_ok() {
+                    parked.insert(from, aside);
+                }
+            }
+        }
+        // Once names are parked, stopping halfway would mix them up.
+        let can_stop = parked.is_empty();
         let mut done = Vec::new();
         for (from, to) in pairs {
-            if self.cancelled() {
+            if can_stop && self.cancelled() {
                 break;
             }
             if from == to {
                 continue;
             }
-            if self.rename(from, to).is_some() {
+            self.touch_parent(from);
+            self.touch_parent(to);
+            let aside = parked.remove(from.as_path());
+            let now = aside.as_deref().unwrap_or(from);
+            // A change of letter case only is allowed on case-insensitive disks.
+            let result = if exists(to) && !super::is_respelling(now, to) {
+                let taken = format!("{} already exists", display_name(to));
+                Err(io::Error::other(taken))
+            } else {
+                self.move_item(now, to, false)
+            };
+            match result {
                 // Undo moves each item from its new name back to the old one.
-                done.push((to.clone(), from.clone()));
+                Ok(()) => done.push((to.clone(), from.clone())),
+                Err(error) => {
+                    self.fail(from, &error);
+                    if let (Some(aside), Some(dir), Some(name)) =
+                        (aside, from.parent(), from.file_name())
+                    {
+                        let back = unique_name(dir, name, is_folder(&aside));
+                        if let Err(error) = fs::rename(&aside, &back) {
+                            self.fail(&aside, &error);
+                        }
+                    }
+                }
             }
             self.done += 1;
             self.progress(to, false);
         }
+        self.created = done.iter().map(|(now, _)| now.clone()).collect();
         (!done.is_empty()).then_some(Undo::Moves(done))
     }
 
@@ -606,26 +704,7 @@ impl Run<'_> {
     fn undo(&mut self, undo: Undo) -> Option<Undo> {
         match undo {
             Undo::Rename { from, to } => self.rename(&from, &to),
-            Undo::Moves(pairs) => {
-                self.total = pairs.len() as u64;
-                let mut moved = Vec::new();
-                for (now, original) in pairs {
-                    self.touch_parent(&now);
-                    self.touch_parent(&original);
-                    if exists(&original) {
-                        self.errors
-                            .push(format!("{} already exists", original.display()));
-                        continue;
-                    }
-                    match self.move_item(&now, &original, false) {
-                        Ok(()) => moved.push((original, now)),
-                        Err(error) => self.fail(&now, &error),
-                    }
-                    self.done += 1;
-                }
-                self.created = moved.iter().map(|(now, _)| now.clone()).collect();
-                (!moved.is_empty()).then_some(Undo::Moves(moved))
-            }
+            Undo::Moves(pairs) => self.relocate(&pairs),
             Undo::Created(paths) => {
                 let existing: Vec<_> = paths.into_iter().filter(|p| exists(p)).collect();
                 if existing.is_empty() {

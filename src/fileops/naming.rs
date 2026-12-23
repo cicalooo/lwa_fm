@@ -1,43 +1,50 @@
 //! File name rules: validation and free-name generation.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-/// Splits "report.txt" into ("report", ".txt"). Folders and dot-files keep
-/// the whole name as the stem.
-fn split_name(name: &str, is_dir: bool) -> (&str, &str) {
-    if is_dir {
-        return (name, "");
+/// `name` in `dir` with `suffix` before the extension. Folders and dot-files
+/// have no extension.
+fn with_suffix(dir: &Path, name: &OsStr, is_dir: bool, suffix: &str) -> PathBuf {
+    let path = Path::new(name);
+    let (stem, ext) = if is_dir {
+        (name, None)
+    } else {
+        (path.file_stem().unwrap_or(name), path.extension())
+    };
+    let mut result = stem.to_os_string();
+    result.push(suffix);
+    if let Some(ext) = ext {
+        result.push(".");
+        result.push(ext);
     }
-    match name.rfind('.') {
-        Some(0) | None => (name, ""),
-        Some(dot) => name.split_at(dot),
-    }
+    dir.join(result)
 }
 
 /// The first free name in `dir` of the form `stem`, `stem (2)`, `stem (3)`…
 /// with the extension kept at the end.
-pub fn unique_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+pub fn unique_name(dir: &Path, name: impl AsRef<OsStr>, is_dir: bool) -> PathBuf {
+    let name = name.as_ref();
     let candidate = dir.join(name);
     if !exists(&candidate) {
         return candidate;
     }
-    let (stem, ext) = split_name(name, is_dir);
     (2..u32::MAX)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
+        .map(|n| with_suffix(dir, name, is_dir, &format!(" ({n})")))
         .find(|path| !exists(path))
         .unwrap_or(candidate)
 }
 
 /// The first free "stem - Copy" name in `dir`, used when an item is pasted or
 /// duplicated into its own folder.
-pub fn copy_name(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
-    let (stem, ext) = split_name(name, is_dir);
-    let first = dir.join(format!("{stem} - Copy{ext}"));
+pub fn copy_name(dir: &Path, name: impl AsRef<OsStr>, is_dir: bool) -> PathBuf {
+    let name = name.as_ref();
+    let first = with_suffix(dir, name, is_dir, " - Copy");
     if !exists(&first) {
         return first;
     }
     (2..u32::MAX)
-        .map(|n| dir.join(format!("{stem} - Copy ({n}){ext}")))
+        .map(|n| with_suffix(dir, name, is_dir, &format!(" - Copy ({n})")))
         .find(|path| !exists(path))
         .unwrap_or(first)
 }

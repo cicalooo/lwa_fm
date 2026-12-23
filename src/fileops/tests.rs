@@ -394,3 +394,212 @@ fn respelling_a_name_is_not_a_conflict() {
             .any(|entry| entry.file_name() == "NOTES.txt")
     );
 }
+
+fn all_contents(dir: &Path) -> Vec<String> {
+    let mut contents: Vec<String> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| read(entry.path()))
+        .collect();
+    contents.sort();
+    contents
+}
+
+fn replace(srcs: Vec<PathBuf>, dst: PathBuf, moving: bool) -> Outcome {
+    let policy = ConflictPolicy::Replace;
+    run(if moving {
+        FileOp::Move { srcs, dst, policy }
+    } else {
+        FileOp::Copy { srcs, dst, policy }
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_replace_keeps_the_old_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("failed_replace");
+    let src = sandbox.write("src/x.txt", "new");
+    let old = sandbox.write("dst/x.txt", "old");
+    fs::set_permissions(&src, fs::Permissions::from_mode(0o000)).expect("chmod");
+    if fs::read(&src).is_ok() {
+        return; // root reads everything
+    }
+    let outcome = replace(vec![src], sandbox.path("dst"), false);
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(read(&old), "old");
+}
+
+#[test]
+fn a_cancelled_replace_keeps_the_old_file_and_leaves_nothing_behind() {
+    let sandbox = Sandbox::new("cancelled_replace");
+    let src = sandbox.path("big.bin");
+    fs::write(&src, vec![7_u8; 4 * 1024 * 1024]).expect("write");
+    let old = sandbox.write("dst/big.bin", "old");
+    let cancel = AtomicBool::new(false);
+    let outcome = execute(
+        1,
+        FileOp::Copy {
+            srcs: vec![src],
+            dst: sandbox.path("dst"),
+            policy: ConflictPolicy::Replace,
+        },
+        Origin::User,
+        &cancel,
+        &|event| {
+            if matches!(event, super::FileOpEvent::Progress { .. }) {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+    );
+    assert!(outcome.cancelled);
+    assert_eq!(read(&old), "old");
+    assert_eq!(fs::read_dir(sandbox.path("dst")).expect("dst").count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_item_reached_through_a_link_is_not_replaced_with_itself() {
+    use std::os::unix::fs::symlink;
+    for moving in [false, true] {
+        let sandbox = Sandbox::new("same_item");
+        let file = sandbox.write("real/x.txt", "data");
+        let nested = sandbox.write("real/tree/y.txt", "nested");
+        symlink(sandbox.path("real"), sandbox.path("link")).expect("link");
+        replace(
+            vec![sandbox.path("link/x.txt")],
+            sandbox.path("real"),
+            moving,
+        );
+        assert_eq!(read(&file), "data");
+
+        // The folder in the way is a link back to the source.
+        fs::create_dir(sandbox.path("dst")).expect("dst");
+        symlink(sandbox.path("real/tree"), sandbox.path("dst/tree")).expect("link");
+        let outcome = replace(vec![sandbox.path("real/tree")], sandbox.path("dst"), moving);
+        assert_eq!(outcome.errors.len(), 1);
+        assert_eq!(read(&nested), "nested");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_to_one_place_can_replace_each_other() {
+    let sandbox = Sandbox::new("same_links");
+    let file = sandbox.write("shared.txt", "shared");
+    for dir in ["src/tree", "dst/tree"] {
+        fs::create_dir_all(sandbox.path(dir)).expect("dir");
+        std::os::unix::fs::symlink(&file, sandbox.path(dir).join("link")).expect("link");
+    }
+    let outcome = replace(vec![sandbox.path("src/tree")], sandbox.path("dst"), true);
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(
+        fs::read_link(sandbox.path("dst/tree/link")).expect("link"),
+        file
+    );
+}
+
+#[test]
+fn items_with_one_name_do_not_replace_each_other() {
+    for policy in [ConflictPolicy::Replace, ConflictPolicy::Skip] {
+        let sandbox = Sandbox::new("same_name");
+        let srcs = vec![
+            sandbox.write("a/x.txt", "from a"),
+            sandbox.write("b/x.txt", "from b"),
+        ];
+        fs::create_dir(sandbox.path("dst")).expect("dst");
+        let dst = sandbox.path("dst");
+        let outcome = run(FileOp::Move { srcs, dst, policy });
+        assert!(outcome.succeeded(), "{:?}", outcome.errors);
+        assert_eq!(all_contents(&sandbox.path("dst")), ["from a", "from b"]);
+    }
+}
+
+#[test]
+fn files_and_folders_do_not_replace_each_other() {
+    let sandbox = Sandbox::new("kinds");
+    let file = sandbox.write("src/backup", "file");
+    sandbox.write("dst/backup/precious.txt", "precious");
+    let outcome = replace(vec![file.clone()], sandbox.path("dst"), true);
+    assert_eq!(outcome.errors.len(), 1);
+    assert!(file.exists() && sandbox.path("dst/backup/precious.txt").exists());
+
+    let outcome = replace(vec![sandbox.path("dst/backup")], sandbox.path("src"), true);
+    assert_eq!(outcome.errors.len(), 1);
+    assert_eq!(all_contents(&sandbox.0), ["file", "precious"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_does_not_block_a_copy() {
+    let sandbox = Sandbox::new("pipe");
+    fs::create_dir(sandbox.path("src")).expect("src");
+    fs::create_dir(sandbox.path("dst")).expect("dst");
+    let made = std::process::Command::new("mkfifo")
+        .arg(sandbox.path("src/pipe"))
+        .status();
+    assert!(made.expect("mkfifo").success());
+    let (srcs, dst) = (vec![sandbox.path("src")], sandbox.path("dst"));
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(replace(srcs, dst, false));
+    });
+    let outcome = finished
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the copy hangs");
+    assert_eq!(outcome.errors.len(), 1);
+}
+
+#[test]
+fn a_batch_may_shift_and_swap_names() {
+    let sandbox = Sandbox::new("shift");
+    let names = ["1.txt", "2.txt", "3.txt", "4.txt"].map(|name| sandbox.path(name));
+    for path in &names[..3] {
+        fs::write(path, path.file_name().expect("name").as_encoded_bytes()).expect("write");
+    }
+    let [one, two, three, four] = names;
+    // 1→2, 2→1 and 3→4.
+    let outcome = run(FileOp::RenameMany(vec![
+        (one.clone(), two.clone()),
+        (two.clone(), one.clone()),
+        (three.clone(), four.clone()),
+    ]));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(
+        [read(&one), read(&two), read(&four)],
+        ["2.txt", "1.txt", "3.txt"]
+    );
+    let outcome = run(FileOp::Undo(outcome.undo.expect("undo")));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+
+    // 1→2, 2→3, 3→4, and back.
+    let outcome = run(FileOp::RenameMany(vec![
+        (one.clone(), two.clone()),
+        (two.clone(), three.clone()),
+        (three.clone(), four.clone()),
+    ]));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(
+        [read(&two), read(&three), read(&four)],
+        ["1.txt", "2.txt", "3.txt"]
+    );
+    let outcome = run(FileOp::Undo(outcome.undo.expect("undo")));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!(
+        [read(&one), read(&two), read(&three)],
+        ["1.txt", "2.txt", "3.txt"]
+    );
+
+    // 1→2 is free once 2 moves on, but 4 is taken: 2 keeps its name, so 1 does too.
+    fs::write(&four, "old").expect("write");
+    let outcome = run(FileOp::RenameMany(vec![
+        (two.clone(), four.clone()),
+        (one.clone(), two.clone()),
+    ]));
+    assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+    assert_eq!(
+        [read(&one), read(&two), read(&four)],
+        ["1.txt", "2.txt", "old"]
+    );
+}
