@@ -42,7 +42,6 @@ puffin_egui = { optional = true, path = "vendor/puffin_egui" }
 icu_collator = { git = "https://github.com/unicode-org/icu4x", rev = "4d2b015" }
 icu_locale_core = { git = "https://github.com/unicode-org/icu4x", rev = "4d2b015" }
 notify = "6.1"
-smallvec = "1.15"
 bevy_device_lang = "0.6"
 fuzzy-matcher = "0.3"
 # NFC folding, so names stored decomposed (HFS+, SMB) match typed text.

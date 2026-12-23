@@ -7,8 +7,8 @@
 //! exposes a native handle for the main one.
 //!
 //! Windows uses the shell's own data object and drag loop, the same Explorer
-//! uses; macOS goes through the `drag` crate. Linux (winit has no drag source
-//! on X11 or Wayland) is not supported yet.
+//! uses; macOS goes through the `drag` crate. On Wayland it is
+//! [`crate::wayland_dnd`]; X11 is not supported.
 
 use std::path::PathBuf;
 
@@ -28,9 +28,9 @@ pub fn is_supported() -> bool {
     }
 }
 
-/// Starts an OS drag of `paths` from the focused window, offering copy and
-/// link (never move, so the target can't take the files away). On Windows
-/// this returns when the drop is done.
+/// Starts an OS drag of `paths` from the focused window. Windows offers copy and
+/// link (never move, so the target can't take the files away) and returns when
+/// the drop is done. Wayland offers copy and move.
 pub fn start(paths: &[PathBuf]) -> anyhow::Result<()> {
     anyhow::ensure!(!paths.is_empty(), "Nothing to drag");
     platform::start(paths)
@@ -188,16 +188,5 @@ mod platform {
 
     pub fn start(paths: &[PathBuf]) -> anyhow::Result<()> {
         crate::wayland_dnd::start_drag(paths)
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos", all(unix, not(target_os = "macos")))))]
-mod platform {
-    use std::path::PathBuf;
-
-    pub fn start(_paths: &[PathBuf]) -> anyhow::Result<()> {
-        anyhow::bail!(
-            "Dragging to other apps isn't supported on this system yet. Use Copy (Ctrl+C) and paste."
-        )
     }
 }

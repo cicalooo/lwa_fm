@@ -5,8 +5,7 @@
 //! Explorer in both directions. On macOS it uses file URLs on the general
 //! pasteboard, as Finder does. On Linux Wayland it uses `wl-clipboard`
 //! (`text/uri-list`, `x-special/gnome-copied-files`, and KDE cut selection)
-//! with an in-process fallback. Elsewhere an in-process clipboard is used, and
-//! the paths are also put on the text clipboard as a `text/uri-list`.
+//! and on X11 an in-process clipboard, with the paths as text for other apps.
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux;
@@ -37,11 +36,6 @@ pub fn write_files(paths: &[PathBuf], mode: Mode) -> Result<(), String> {
     {
         linux::write_files(paths, mode)
     }
-    #[cfg(not(any(windows, unix)))]
-    {
-        fallback::write_files(paths, mode);
-        Ok(())
-    }
 }
 
 /// The files on the clipboard, if it holds files.
@@ -58,10 +52,6 @@ pub fn read_files() -> Option<(Vec<PathBuf>, Mode)> {
     {
         linux::read_files()
     }
-    #[cfg(not(any(windows, unix)))]
-    {
-        fallback::read_files()
-    }
 }
 
 /// Changes whenever anything (in any application) writes to the clipboard.
@@ -77,50 +67,6 @@ pub fn sequence_number() -> u64 {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         linux::sequence_number()
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        fallback::sequence_number()
-    }
-}
-
-#[cfg(not(any(windows, unix)))]
-mod fallback {
-    use super::Mode;
-    use std::path::PathBuf;
-    use std::sync::{Mutex, PoisonError};
-
-    static FILES: Mutex<Option<(Vec<PathBuf>, Mode, u64)>> = Mutex::new(None);
-
-    pub fn write_files(paths: &[PathBuf], mode: Mode) {
-        let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
-        let sequence = files.as_ref().map_or(1, |(_, _, seq)| seq + 1);
-        *files = Some((paths.to_vec(), mode, sequence));
-        // Best effort: other applications can at least paste the paths.
-        let uris = paths
-            .iter()
-            .map(|path| format!("file://{}", path.display()))
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        if let Ok(mut clipboard) = arboard::Clipboard::new() {
-            let _ = clipboard.set_text(uris);
-        }
-    }
-
-    pub fn read_files() -> Option<(Vec<PathBuf>, Mode)> {
-        FILES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|(paths, mode, _)| (paths.clone(), *mode))
-    }
-
-    pub fn sequence_number() -> u64 {
-        FILES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map_or(0, |(_, _, seq)| *seq)
     }
 }
 

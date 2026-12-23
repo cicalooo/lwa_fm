@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use egui::util::id_type_map::{SerializableAny, TypeId};
-use egui::{Context, Id, InputState, Ui};
+use egui::{Context, Id, InputState};
 
 use crate::app::Data;
 use crate::app::dock::CurrentPath;
@@ -210,52 +210,6 @@ impl DataHolder for Context {
         })
     }
 }
-impl DataHolder for Ui {
-    fn data_get_persisted<T: Clone + Default + Any + Send + Sync + SerializableAny>(
-        &self,
-    ) -> Option<T> {
-        self.data_mut(|data| data.get_persisted::<T>(Id::unique(TypeId::of::<T>())))
-    }
-    fn data_set_persisted<T: Clone + Default + Any + Send + Sync + SerializableAny>(
-        &self,
-        value: T,
-    ) {
-        self.data_mut(|data| data.insert_persisted(Id::unique(TypeId::of::<T>()), value));
-    }
-
-    fn data_get_path<T: 'static + Clone + Default + Any + SerializableAny + Send + Sync>(
-        &self,
-        path: &CurrentPath,
-    ) -> Option<T> {
-        self.data_mut(|data| data.get_persisted::<T>(path_hash::<T>(path)))
-    }
-
-    fn data_set_path<T: Clone + Default + Any + SerializableAny + Send + Sync>(
-        &self,
-        path: &CurrentPath,
-        value: T,
-    ) {
-        self.data_mut(|data| data.insert_persisted::<T>(path_hash::<T>(path), value));
-    }
-
-    fn data_get_path_or_persisted<
-        T: 'static + Clone + Default + Any + SerializableAny + Send + Sync,
-    >(
-        &self,
-        path: &CurrentPath,
-    ) -> Data<T> {
-        self.data_mut(|data| {
-            if let Some(data) = data.get_persisted::<T>(path_hash::<T>(path)) {
-                return Data::from_local(data);
-            }
-            if let Some(data) = data.get_persisted::<T>(Id::unique(TypeId::of::<T>())) {
-                return Data::from_settings(data);
-            }
-            Data::default()
-        })
-    }
-}
-
 pub trait DetachedSpawn {
     /// Starts the program without its output, and doesn't wait for it.
     fn spawn_detached(&mut self) -> io::Result<()>;
@@ -295,12 +249,6 @@ impl KeyWithCommandPressed for InputState {
 }
 
 impl KeyWithCommandPressed for Context {
-    fn command_pressed(&self) -> bool {
-        self.input(|i| i.modifiers.command)
-    }
-}
-
-impl KeyWithCommandPressed for Ui {
     fn command_pressed(&self) -> bool {
         self.input(|i| i.modifiers.command)
     }
