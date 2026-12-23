@@ -19,12 +19,13 @@ use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{self, WlPointer};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::protocol::wl_seat::{self, WlSeat};
+use wayland_client::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, WEnum};
 
 use crate::app::dock::WindowId;
 use crate::app::file_ops::{ExternalHover, PendingExternalDrop};
+use crate::linux_tools::parse_uri_list;
 
 const URI_LIST_MIME: &str = "text/uri-list";
 const PLAIN_TEXT_MIME: &str = "text/plain;charset=utf-8";
@@ -256,16 +257,6 @@ fn encode_uri_list(paths: &[PathBuf]) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Parses an incoming `text/uri-list` payload into local file paths.
-fn decode_uri_list(bytes: &[u8]) -> Vec<PathBuf> {
-    String::from_utf8_lossy(bytes)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(crate::linux_tools::decode_file_uri)
-        .collect()
-}
-
 #[allow(unsafe_code)]
 fn surface_id_from_ptr(surface_ptr: *mut c_void) -> Option<u32> {
     if surface_ptr.is_null() {
@@ -312,6 +303,8 @@ struct OfferData {
     offer: WlDataOffer,
     mimes: Vec<String>,
     selected_action: DndAction,
+    /// Released over this app; [`DndState::finish_offer`] ends it.
+    dropped: bool,
 }
 
 struct ActiveOffer {
@@ -324,6 +317,8 @@ struct DndState {
     ctx: egui::Context,
     ddm: WlDataDeviceManager,
     data_device: WlDataDevice,
+    pointer: Option<WlPointer>,
+    keyboard: Option<WlKeyboard>,
     last_surface: Option<WlSurface>,
     last_press_serial: Option<u32>,
     offers: HashMap<ObjectId, OfferData>,
@@ -398,21 +393,20 @@ fn run_worker(
         let _ = ready_tx.send(false);
         return;
     };
-    let Ok(seat) = globals.bind::<WlSeat, _, _>(&qh, 1..=9, ()) else {
+    let mut dnd_queue: EventQueue<DndState> = conn.new_event_queue();
+    let dnd_qh = dnd_queue.handle();
+    let Ok(seat) = globals.bind::<WlSeat, _, _>(&dnd_qh, 1..=9, ()) else {
         let _ = ready_tx.send(false);
         return;
     };
     let _ = queue.roundtrip(&mut bootstrap);
-
-    let mut dnd_queue: EventQueue<DndState> = conn.new_event_queue();
-    let dnd_qh = dnd_queue.handle();
-    let _pointer = seat.get_pointer(&dnd_qh, ());
-    let _keyboard = seat.get_keyboard(&dnd_qh, ());
     let data_device = ddm.get_data_device(&seat, &dnd_qh, ());
     let mut state = DndState {
         ctx,
         ddm,
         data_device,
+        pointer: None,
+        keyboard: None,
         last_surface: None,
         last_press_serial: None,
         offers: HashMap::new(),
@@ -483,15 +477,42 @@ impl Dispatch<WlDataDeviceManager, ()> for BootstrapState {
     }
 }
 
-impl Dispatch<WlSeat, ()> for BootstrapState {
+impl Dispatch<WlSeat, ()> for DndState {
+    /// Asking for a pointer or keyboard the seat never had is a protocol
+    /// error, which would end the app's whole connection. They also come and
+    /// go as devices are plugged in.
     fn event(
-        _: &mut Self,
-        _: &WlSeat,
-        _: wl_seat::Event,
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
         (): &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(has),
+        } = event
+        else {
+            return;
+        };
+        if !has.contains(Capability::Pointer) {
+            if let Some(pointer) = state.pointer.take()
+                && pointer.version() >= 3
+            {
+                pointer.release();
+            }
+        } else if state.pointer.is_none() {
+            state.pointer = Some(seat.get_pointer(qh, ()));
+        }
+        if !has.contains(Capability::Keyboard) {
+            if let Some(keyboard) = state.keyboard.take()
+                && keyboard.version() >= 3
+            {
+                keyboard.release();
+            }
+        } else if state.keyboard.is_none() {
+            state.keyboard = Some(seat.get_keyboard(qh, ()));
+        }
     }
 }
 
@@ -635,6 +656,7 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                         offer: id,
                         mimes: Vec::new(),
                         selected_action: DndAction::Copy,
+                        dropped: false,
                     },
                 );
             }
@@ -693,11 +715,14 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                 }
             }
             wl_data_device::Event::Leave => {
-                if let Some(active) = state.active_offer.take()
-                    && let Some(data) = state.offers.remove(&active.id)
-                {
-                    data.offer.destroy();
-                }
+                // Also ends offers this app didn't accept.
+                state.active_offer = None;
+                state.offers.retain(|_, data| {
+                    if !data.dropped {
+                        data.offer.destroy();
+                    }
+                    data.dropped
+                });
                 state.clear_hover();
             }
             wl_data_device::Event::Drop => {
@@ -705,9 +730,10 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                 let Some(active) = state.active_offer.take() else {
                     return;
                 };
-                let Some(data) = state.offers.get(&active.id) else {
+                let Some(data) = state.offers.get_mut(&active.id) else {
                     return;
                 };
+                data.dropped = true;
                 let Ok((mut reader, writer)) = std::io::pipe() else {
                     state.finish_offer(&active.id);
                     return;
@@ -723,7 +749,7 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                 std::thread::spawn(move || {
                     let mut bytes = Vec::new();
                     let _ = reader.read_to_end(&mut bytes);
-                    let paths = decode_uri_list(&bytes);
+                    let paths = parse_uri_list(&String::from_utf8_lossy(&bytes));
                     if !paths.is_empty() {
                         DROPS
                             .lock()
@@ -757,9 +783,10 @@ mod tests {
             PathBuf::from("/tmp/zażółć.mp4"),
         ];
         let encoded = encode_uri_list(&paths);
-        assert_eq!(decode_uri_list(&encoded), paths);
+        let encoded = String::from_utf8(encoded).expect("uris are ASCII");
+        assert_eq!(parse_uri_list(&encoded), paths);
         assert_eq!(
-            decode_uri_list(b"# comment\r\n\r\nfile:///tmp/a%20b.txt\r\n"),
+            parse_uri_list("# comment\r\n\r\nfile:///tmp/a%20b.txt\r\n"),
             vec![PathBuf::from("/tmp/a b.txt")]
         );
     }

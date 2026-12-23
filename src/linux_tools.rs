@@ -74,6 +74,16 @@ pub fn decode_file_uri(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(decoded)))
 }
 
+/// The local files in a `text/uri-list`.
+#[must_use]
+pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(decode_file_uri)
+        .collect()
+}
+
 const fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -335,6 +345,18 @@ mod tests {
             Some(Path::new("/tmp/a b.txt"))
         );
         assert_eq!(decode_file_uri("https://example.com/a"), None);
+    }
+
+    #[test]
+    fn parses_uri_list_with_comments_spaces_and_unicode() {
+        let raw = "# comment\r\n\r\nfile:///tmp/my%20file.txt\r\nfile:///home/u/za%C5%BC%C3%B3%C5%82%C4%87.mp4\r\n";
+        assert_eq!(
+            parse_uri_list(raw),
+            vec![
+                PathBuf::from("/tmp/my file.txt"),
+                PathBuf::from("/home/u/zażółć.mp4"),
+            ]
+        );
     }
 
     #[test]

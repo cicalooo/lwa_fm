@@ -98,7 +98,7 @@ fn read_wayland_files() -> Option<(Vec<PathBuf>, Mode)> {
     if has_type("text/uri-list")
         && let Some(text) = wl_paste(&["--no-newline", "--type", "text/uri-list"])
     {
-        let paths = parse_uri_list(&text);
+        let paths = crate::linux_tools::parse_uri_list(&text);
         if !paths.is_empty() {
             let mode = if has_type("application/x-kde-cutselection") {
                 wl_paste(&["--no-newline", "--type", "application/x-kde-cutselection"])
@@ -120,14 +120,6 @@ fn mode_from_kde_flag(flag: &str) -> Mode {
     }
 }
 
-fn parse_uri_list(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(crate::linux_tools::decode_file_uri)
-        .collect()
-}
-
 fn parse_gnome_copied_files(text: &str) -> Option<(Vec<PathBuf>, Mode)> {
     let mut lines = text.lines();
     let mode = match lines.next()?.trim() {
@@ -146,18 +138,6 @@ fn parse_gnome_copied_files(text: &str) -> Option<(Vec<PathBuf>, Mode)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_uri_list_with_comments_spaces_and_unicode() {
-        let raw = "# comment\r\n\r\nfile:///tmp/my%20file.txt\r\nfile:///home/u/za%C5%BC%C3%B3%C5%82%C4%87.mp4\r\n";
-        assert_eq!(
-            parse_uri_list(raw),
-            vec![
-                PathBuf::from("/tmp/my file.txt"),
-                PathBuf::from("/home/u/zażółć.mp4"),
-            ]
-        );
-    }
 
     #[test]
     fn parses_gnome_copied_files_and_kde_cut_flag() {
