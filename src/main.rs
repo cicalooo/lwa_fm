@@ -58,8 +58,9 @@ fn main() -> anyhow::Result<()> {
     #[cfg(feature = "profiling")]
     profiler::start_puffin_server();
 
+    let settings_file = paths::session_settings_file();
     let mut native_options = eframe::NativeOptions {
-        persistence_path: paths::settings_file(),
+        persistence_path: settings_file.clone(),
         viewport: egui::ViewportBuilder::default()
             .with_app_id(consts::APP_ID)
             .with_inner_size([1100.0, 720.0])
@@ -89,11 +90,17 @@ fn main() -> anyhow::Result<()> {
         egui_mev_app::gpu::present_mode("LWA_FM_PRESENT_MODE"),
     );
 
-    eframe::run_native(
+    let result = eframe::run_native(
         APP_NAME,
         native_options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
-    )
-    .map_err(|e| anyhow::anyhow!(e.to_string()))
-    .context("Failed to run native")
+    );
+    if !paths::owns_settings()
+        && let Some(copy) = settings_file
+    {
+        let _ = std::fs::remove_file(copy);
+    }
+    result
+        .map_err(|e| anyhow::anyhow!(e.to_string()))
+        .context("Failed to run native")
 }

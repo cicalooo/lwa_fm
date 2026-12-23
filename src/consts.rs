@@ -9,3 +9,6 @@ pub const APP_NAME: &str = "DirFleet";
 pub const APP_ID: &str = "io.github.leinnan.dirfleet";
 /// The icon of every window. `just make_win_icon` generates it.
 pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../static/window_icon.png");
+/// Shown where a second running copy of the app changes something it can't keep.
+pub const SECOND_COPY: &str =
+    "DirFleet was already open, so changes made in this window are forgotten when it closes.";

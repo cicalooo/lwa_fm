@@ -1,5 +1,7 @@
 //! Where the app keeps its files: every folder is named after [`APP_ID`].
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use directories::{BaseDirs, ProjectDirs};
 use egui_mev_app::AppPaths;
@@ -13,6 +15,34 @@ pub fn project_dirs() -> Option<AppPaths> {
 /// The file eframe saves the settings to.
 pub fn settings_file() -> Option<PathBuf> {
     project_dirs().map(|dirs| dirs.data_dir.join("app.ron"))
+}
+
+/// Whether this is the first running copy of the app, the one whose settings
+/// are kept. Every copy saves all it knows, so a second one would put its older
+/// state back over newer changes.
+pub fn owns_settings() -> bool {
+    static LOCK: LazyLock<Option<File>> = LazyLock::new(|| {
+        let dir = project_dirs()?.data_dir;
+        std::fs::create_dir_all(&dir).ok()?;
+        let file = File::create(dir.join("app.lock")).ok()?;
+        // Held until the process ends. Disks without locks count as owned.
+        (!matches!(file.try_lock(), Err(TryLockError::WouldBlock))).then_some(file)
+    });
+    cfg!(test) || LOCK.is_some()
+}
+
+/// The settings file for this run: a copy to throw away when another running
+/// copy of the app [owns](owns_settings) the real one.
+pub fn session_settings_file() -> Option<PathBuf> {
+    let file = settings_file()?;
+    if owns_settings() {
+        return Some(file);
+    }
+    let copy = file.with_file_name(format!("app-{}.ron", std::process::id()));
+    if let Err(error) = std::fs::copy(&file, &copy) {
+        log::warn!("Could not read the settings: {error}");
+    }
+    Some(copy)
 }
 
 /// Moves files from the folders older versions used. Must run before anything

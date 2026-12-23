@@ -443,6 +443,9 @@ impl ApplicationSettings {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(self.category.label()).size(18.0).strong());
+                        if !crate::paths::owns_settings() {
+                            ui.label(crate::consts::SECOND_COPY);
+                        }
                         match self.category {
                             SettingsCategory::General => self.general_page(ui),
                             SettingsCategory::Appearance => self.appearance_page(ui),

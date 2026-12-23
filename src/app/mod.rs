@@ -1251,6 +1251,9 @@ impl App {
                     path,
                 });
                 ctx.data_set_persisted(favorites);
+                if !crate::paths::owns_settings() {
+                    toast!(Info, "{}", crate::consts::SECOND_COPY);
+                }
             }
             ActionToPerform::RemoveFromFavorites(path_buf) => {
                 let mut favorites = ctx.data_get_persisted::<Locations>().unwrap_or_default();
