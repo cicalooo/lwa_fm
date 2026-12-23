@@ -234,7 +234,7 @@ fn apply_directory_defaults(
 
 impl ApplicationSettings {
     #[allow(clippy::unused_self)]
-    pub fn open_in_terminal<P>(&self, directory: P) -> std::io::Result<std::process::Child>
+    pub fn open_in_terminal<P>(&self, directory: P) -> std::io::Result<()>
     where
         P: AsRef<Path>,
     {
@@ -246,6 +246,7 @@ impl ApplicationSettings {
                 .arg(&self.terminal_path)
                 .arg(".")
                 .spawn()
+                .map(drop)
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -256,6 +257,7 @@ impl ApplicationSettings {
             Command::new(&self.terminal_path)
                 .current_dir(directory)
                 .spawn()
+                .map(drop)
         }
     }
 

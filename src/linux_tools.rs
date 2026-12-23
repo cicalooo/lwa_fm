@@ -4,9 +4,11 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use egui::Color32;
+
+use crate::helper::DetachedSpawn as _;
 
 const FALLBACK_TERMINALS: &[&str] = &[
     "kwi-here",
@@ -108,10 +110,7 @@ pub fn display_in_explorer(path: impl AsRef<OsStr>) -> anyhow::Result<()> {
     if Command::new("dolphin")
         .arg("--select")
         .arg(&abs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .spawn_detached()
         .is_ok()
     {
         return Ok(());
@@ -127,10 +126,7 @@ pub fn open_properties(path: impl AsRef<OsStr>) {
     if Command::new("kioclient")
         .arg("openProperties")
         .arg(&abs)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .spawn_detached()
         .is_ok()
     {
         return;
@@ -289,13 +285,9 @@ pub fn command_exists(program: &str) -> bool {
 
 /// Spawns `program` opened in `directory`, passing the working-directory flag
 /// needed by single-instance terminals.
-pub fn spawn_terminal(program: &str, directory: &Path) -> std::io::Result<Child> {
+pub fn spawn_terminal(program: &str, directory: &Path) -> std::io::Result<()> {
     let mut command = Command::new(program);
-    command
-        .current_dir(directory)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    command.current_dir(directory);
     let name = Path::new(program)
         .file_name()
         .and_then(OsStr::to_str)
@@ -317,7 +309,7 @@ pub fn spawn_terminal(program: &str, directory: &Path) -> std::io::Result<Child>
         }
         _ => {}
     }
-    command.spawn()
+    command.spawn_detached()
 }
 
 #[cfg(test)]
@@ -357,6 +349,26 @@ mod tests {
                 PathBuf::from("/home/u/zażółć.mp4"),
             ]
         );
+    }
+
+    #[test]
+    fn started_programs_leave_no_dead_process_behind() {
+        let marker = std::env::temp_dir().join(format!("lwa_detached_{}", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        Command::new("sh")
+            .args(["-c", "echo $$ > \"$0\""])
+            .arg(&marker)
+            .spawn_detached()
+            .expect("sh runs");
+        let gone = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::fs::read_to_string(&marker)
+                .ok()
+                .and_then(|pid| pid.trim().parse::<u32>().ok())
+                .is_some_and(|pid| !Path::new(&format!("/proc/{pid}")).exists())
+        });
+        let _ = std::fs::remove_file(&marker);
+        assert!(gone);
     }
 
     #[test]

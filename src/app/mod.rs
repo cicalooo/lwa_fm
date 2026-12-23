@@ -1158,7 +1158,7 @@ impl App {
             ActionToPerform::RestoreTrashSelection => self.restore_trash_selection(ctx),
             ActionToPerform::OpenInTerminal(path_buf) => {
                 match self.settings.open_in_terminal(&path_buf) {
-                    Ok(_) => {
+                    Ok(()) => {
                         toast!(Success, "Open in terminal");
                     }
                     Err(_) => {

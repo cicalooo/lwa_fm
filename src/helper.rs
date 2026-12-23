@@ -3,7 +3,7 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 
 use egui::util::id_type_map::{SerializableAny, TypeId};
 use egui::{Context, Id, InputState, Ui};
@@ -256,14 +256,14 @@ impl DataHolder for Ui {
     }
 }
 
-#[allow(dead_code)]
 pub trait DetachedSpawn {
-    fn spawn_detached(&mut self) -> io::Result<Child>;
+    /// Starts the program without its output, and doesn't wait for it.
+    fn spawn_detached(&mut self) -> io::Result<()>;
 }
 
 impl DetachedSpawn for Command {
     #[allow(unused_mut)]
-    fn spawn_detached(&mut self) -> io::Result<Child> {
+    fn spawn_detached(&mut self) -> io::Result<()> {
         let mut command = self;
         #[cfg(windows)]
         {
@@ -273,11 +273,14 @@ impl DetachedSpawn for Command {
             command = command.creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW);
         }
 
-        command
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn()?;
+        // Unix keeps an ended process around until someone waits for it.
+        std::thread::spawn(move || child.wait());
+        Ok(())
     }
 }
 
