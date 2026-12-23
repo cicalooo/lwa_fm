@@ -2,6 +2,7 @@
 
 use super::{ConflictPolicy, FileOp, Origin, Undo, copy_name, display_name, unique_name};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -228,11 +229,17 @@ const KEEPS_FOLDER: &str = "a folder with this name exists and won't be replaced
 /// Has `write` make the new item under a temporary name next to `target`, then
 /// renames it over `target`, so a failure or a cancel leaves the old file as
 /// it was.
-fn put_in_place(target: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+pub fn put_in_place(target: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
     let dir = target.parent().unwrap_or_else(|| Path::new(""));
-    // Several copies of the app may write to one folder; within one, a single
-    // thread does all the copying.
-    let name = format!(".dirfleet-{}.part", std::process::id());
+    // Plugins, and other copies of the app, may be writing to this folder too.
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    let mut name = OsString::from(format!(".dirfleet-{}-{count}.part", std::process::id()));
+    // Converters choose the format by the extension.
+    if let Some(ext) = target.extension().filter(|ext| ext.len() <= 16) {
+        name.push(".");
+        name.push(ext);
+    }
     let part = unique_name(dir, &name, false);
     let result = write(&part).and_then(|()| fs::rename(&part, target));
     if result.is_err() {

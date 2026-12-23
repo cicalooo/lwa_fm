@@ -609,6 +609,15 @@ struct ProcessOptions {
     timeout: Option<Duration>,
     stdin: Option<Vec<u8>>,
     on_line: Option<Function>,
+    output: Option<OutputFile>,
+}
+
+/// The file a program makes, which only appears once it is complete.
+struct OutputFile {
+    /// Which argument names it.
+    arg: usize,
+    path: PathBuf,
+    overwrite: bool,
 }
 
 fn process_options(table: &Table) -> mlua::Result<ProcessOptions> {
@@ -633,6 +642,17 @@ fn process_options(table: &Table) -> mlua::Result<ProcessOptions> {
             )));
         }
     };
+    let output = table
+        .get::<Option<String>>("output")?
+        .map(|output| {
+            let arg = args.iter().rposition(|arg| *arg == output);
+            Ok::<_, mlua::Error>(OutputFile {
+                arg: arg.ok_or_else(|| mlua::Error::runtime("output must be one of args"))?,
+                path: absolute(&output)?,
+                overwrite: table.get::<Option<bool>>("overwrite")?.unwrap_or_default(),
+            })
+        })
+        .transpose()?;
     let cwd = table
         .get::<Option<String>>("cwd")?
         .map(|cwd| absolute(&cwd))
@@ -659,12 +679,63 @@ fn process_options(table: &Table) -> mlua::Result<ProcessOptions> {
         timeout,
         stdin,
         on_line: table.get("on_line")?,
+        output,
     })
 }
 
-/// Runs a command for a plugin: streaming lines to `on_line`, cancelled
-/// with the plugin's call, and not counted against its time budget.
+/// Runs a command for a plugin. The file named by `output` is made under a
+/// temporary name, so a failure or a cancel leaves an existing one as it was.
 fn run_process(
+    lua: &Lua,
+    command: &mut Command,
+    options: &ProcessOptions,
+    extra_line: impl FnMut(&str),
+) -> mlua::Result<Result<child_process::Output, RunError>> {
+    let Some(output) = &options.output else {
+        command.args(&options.args);
+        return run_command(lua, command, options, extra_line);
+    };
+    // Holds the name meanwhile, so a second conversion can't pick it too.
+    if !output.overwrite
+        && let Err(error) = std::fs::File::create_new(&output.path)
+    {
+        return Ok(Err(RunError::Output(error.to_string())));
+    }
+    let mut failed = None;
+    let mut done = None;
+    let placed = crate::fileops::put_in_place(&output.path, |part| {
+        for (index, arg) in options.args.iter().enumerate() {
+            if index == output.arg {
+                command.arg(part);
+            } else {
+                command.arg(arg);
+            }
+        }
+        match run_command(lua, command, options, extra_line) {
+            Ok(Ok(result)) if result.code == Some(0) => {
+                done = Some(result);
+                Ok(())
+            }
+            other => {
+                failed = Some(other);
+                Err(std::io::Error::other("the program failed"))
+            }
+        }
+    });
+    if placed.is_err() && !output.overwrite {
+        let _ = std::fs::remove_file(&output.path);
+    }
+    match (placed, done, failed) {
+        (_, _, Some(failed)) => failed,
+        (Ok(()), Some(done), None) => Ok(Ok(done)),
+        (Err(error), ..) => Ok(Err(RunError::Output(error.to_string()))),
+        (Ok(()), None, None) => unreachable!("put_in_place runs the program"),
+    }
+}
+
+/// Runs a command to the end: streaming lines to `on_line`, cancelled with
+/// the plugin's call, and not counted against its time budget.
+fn run_command(
     lua: &Lua,
     command: &mut Command,
     options: &ProcessOptions,
@@ -677,7 +748,6 @@ fn run_process(
             services.budget.default_timeout(),
         )
     };
-    command.args(&options.args);
     if let Some(cwd) = &options.cwd {
         command.current_dir(cwd);
     }
@@ -1402,6 +1472,44 @@ mod tests {
             run(&vm, &code).expect("runs").to_string().expect("string"),
             "a,b"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_appears_only_once_it_is_complete() {
+        let vm = vm("return {}", &["process:sh"]);
+        let dir = std::env::temp_dir().join(format!("dirfleet_output_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let file = dir.join("clip.mp4");
+        let make = |script: &str, overwrite: bool| {
+            let code = format!(
+                "local r, e = dirfleet.process.run{{ cmd = 'sh', args = {{ '-c', [[{script}]], 'sh', [[{path}]] }}, output = [[{path}]], overwrite = {overwrite} }} if r then return r.ok end return e",
+                path = file.display()
+            );
+            run(&vm, &code).expect("runs")
+        };
+        let text = || std::fs::read_to_string(&file).ok();
+
+        // Named like the real file, so programs still see the format.
+        let whole = r#"case "$1" in *.mp4) echo new > "$1";; esac"#;
+        assert_eq!(
+            make("echo half > \"$1\"; exit 1", false),
+            Value::Boolean(false)
+        );
+        assert_eq!(text(), None);
+        assert_eq!(make(whole, false), Value::Boolean(true));
+        assert_eq!(text().as_deref(), Some("new\n"));
+
+        assert!(make("echo other > \"$1\"", false).is_string());
+        assert_eq!(
+            make("echo half > \"$1\"; exit 1", true),
+            Value::Boolean(false)
+        );
+        // Reports success but writes nothing.
+        assert!(make("true", true).is_string());
+        assert_eq!(text().as_deref(), Some("new\n"));
+        assert_eq!(std::fs::read_dir(&dir).expect("dir").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

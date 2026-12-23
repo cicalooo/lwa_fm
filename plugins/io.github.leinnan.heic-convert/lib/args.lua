@@ -8,7 +8,6 @@ local A = {}
 ---@field quality? "small"|"balanced"|"best" JPEG only.
 ---@field side? string|integer Longest side in pixels; "src" keeps the size.
 ---@field grid? boolean FFmpeg: the photo is a tile grid.
----@field overwrite? boolean FFmpeg: replace an existing output.
 
 A.formats = {
   { value = "jpeg", label = "JPEG", ext = "jpg" },
@@ -83,7 +82,7 @@ function A.ffmpeg(input, output, o)
     -- FFmpeg would keep the photo's YCbCr, which many programs can't read.
     add("-pix_fmt", "rgb24")
   end
-  add(o.overwrite and "-y" or "-n", output)
+  add(output)
   return args
 end
 

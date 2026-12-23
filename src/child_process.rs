@@ -135,6 +135,8 @@ pub enum RunError {
     Spawn(String),
     Cancelled,
     Timeout,
+    /// The file it was to make could not be put in place.
+    Output(String),
 }
 
 impl std::fmt::Display for RunError {
@@ -144,6 +146,7 @@ impl std::fmt::Display for RunError {
             Self::Spawn(error) => write!(f, "could not start the program: {error}"),
             Self::Cancelled => write!(f, "cancelled"),
             Self::Timeout => write!(f, "timed out"),
+            Self::Output(error) => write!(f, "could not write the output file: {error}"),
         }
     }
 }

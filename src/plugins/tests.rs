@@ -55,14 +55,14 @@ fn video_args_default_mp4() {
     let args = ffmpeg_args("{ format = 'mp4' }").join(" ");
     assert_eq!(
         args,
-        "-i /v/in.mov -c:v libx264 -crf 23 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart -n /v/out.ext"
+        "-i /v/in.mov -c:v libx264 -crf 23 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart /v/out.ext"
     );
 }
 
 #[test]
 fn video_args_fragment_scale_and_no_audio() {
     let args = ffmpeg_args(
-        "{ format = 'mkv', quality = 'high', scale = '720', audio = false, start = 1.5, finish = 4, overwrite = true }",
+        "{ format = 'mkv', quality = 'high', scale = '720', audio = false, start = 1.5, finish = 4 }",
     )
     .join(" ");
     assert!(
@@ -72,7 +72,7 @@ fn video_args_fragment_scale_and_no_audio() {
     assert!(args.contains("-crf 18 -preset slow"), "{args}");
     assert!(args.contains("-vf scale=-2:720 -an"), "{args}");
     assert!(!args.contains("faststart"), "{args}");
-    assert!(args.ends_with("-y /v/out.ext"), "{args}");
+    assert!(args.ends_with(" /v/out.ext"), "{args}");
 }
 
 #[test]
@@ -106,11 +106,11 @@ fn heic_args(function: &str, options: &str) -> String {
 fn heic_args_ffmpeg() {
     assert_eq!(
         heic_args("ffmpeg", "{ format = 'jpeg', side = 'src' }"),
-        "-i /p/in.heic -frames:v 1 -update 1 -c:v mjpeg -q:v 4 -n /p/out.ext"
+        "-i /p/in.heic -frames:v 1 -update 1 -c:v mjpeg -q:v 4 /p/out.ext"
     );
     assert_eq!(
-        heic_args("ffmpeg", "{ format = 'png', overwrite = true }"),
-        "-i /p/in.heic -frames:v 1 -update 1 -y /p/out.ext"
+        heic_args("ffmpeg", "{ format = 'png' }"),
+        "-i /p/in.heic -frames:v 1 -update 1 /p/out.ext"
     );
     let scale =
         "scale='min(iw,2048)':'min(ih,2048)':force_original_aspect_ratio=decrease:flags=lanczos";
@@ -322,6 +322,7 @@ fn bar_is_not_shown_outside_repositories() {
 /// a fragment. Needs `FFmpeg` installed; run with `--ignored`.
 #[test]
 #[ignore = "needs FFmpeg"]
+#[allow(clippy::too_many_lines)]
 fn real_ffmpeg_converts_mov_to_mp4() {
     let (ffmpeg, _) = crate::app::assets::ffmpeg_tool_paths();
     assert!(ffmpeg.is_file(), "FFmpeg is not installed");
@@ -401,6 +402,29 @@ fn real_ffmpeg_converts_mov_to_mp4() {
         .call(&convert, (ctx, first, values), None)
         .expect("converts");
     assert!(result.is_nil(), "{result:?}");
+
+    // A conversion that fails keeps the file it was to replace.
+    let broken = dir.join("clip.avi");
+    std::fs::write(&broken, "not a video").expect("write");
+    let before = std::fs::read(&output).expect("read");
+    let context = CallContext {
+        dir: Some(dir.clone()),
+        targets: vec![target(&broken)],
+        ..Default::default()
+    };
+    let ctx = vm.context(&context).expect("ctx");
+    let item: Table = ctx
+        .get::<Table>("targets")
+        .expect("targets")
+        .get(1)
+        .expect("item");
+    let mut values = form.initial_values(None);
+    values.insert("exists".into(), "overwrite".into());
+    let values = mlua::LuaSerdeExt::to_value(&vm.lua, &values).expect("values");
+    let result: Value = vm.call(&convert, (ctx, item, values), None).expect("runs");
+    assert!(result.is_table(), "{result:?}");
+    assert!(std::fs::read(&output).expect("read") == before);
+
     let fragment = dir.join("clip (2).mp4");
     let probe = vm
         .lua

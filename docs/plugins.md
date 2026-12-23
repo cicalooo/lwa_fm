@@ -187,14 +187,16 @@ The full list with types is in `plugins/types/dirfleet.d.lua`. In short:
 | `dirfleet.fmt` | `duration(seconds)`, `size(bytes)` |
 | `dirfleet.fs` | `exists`, `is_dir`, `is_file`, `stat`, `read_dir`, `read_text`, `glob`, `usage`, `usage_many`, `write_text`, `mkdir` (absolute paths only) |
 | `dirfleet.ops` | `copy`, `move`, `trash`, `delete`, `rename`: through the app's file operations, with progress and, except for `delete`, undo |
-| `dirfleet.process` | `run{ cmd, args, cwd, env, timeout, stdin, on_line }` returns `{ code, ok, stdout, stderr }` |
-| `dirfleet.ffmpeg` | `run{ args, duration, on_progress }`, `available`, `version`, `encoders` |
+| `dirfleet.process` | `run{ cmd, args, cwd, env, timeout, stdin, on_line, output, overwrite }` returns `{ code, ok, stdout, stderr }` |
+| `dirfleet.ffmpeg` | `run{ args, duration, on_progress, output, overwrite }`, `available`, `version`, `encoders` |
 | `dirfleet.media` | `probe(path)` returns `{ duration, width, height, fps, video_codec, audio_codec, has_audio, … }` |
 | `dirfleet.app` | `open`, `open_in_new_tab`, `refresh`, `select`, `system_open`, `open_terminal`, `show_table`, `update_table_row` |
 | `dirfleet.job` | `progress(fraction, label)`, `cancelled()` |
 | `dirfleet.storage` | `get`, `set`: a JSON file per plugin |
 | `dirfleet.bar`, `dirfleet.inspector` | `invalidate()` |
 | other | `dirfleet.notify(text, level)`, `dirfleet.log.info/warn/error`, `dirfleet.clipboard.set_text` |
+
+A program that makes a file should name it in `output` as well as in `args`. The app has it written under a temporary name and puts it in place when the program succeeds, so a failed or cancelled run leaves no half-written file and keeps the one it would have replaced. Without `overwrite = true` an existing file is an error.
 
 How errors come back:
 

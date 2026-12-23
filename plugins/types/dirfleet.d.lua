@@ -79,6 +79,8 @@
 ---@field timeout number? Seconds. Default: 30 in quick handlers, none in jobs.
 ---@field stdin string?
 ---@field on_line fun(line: string)? Called with each line of output.
+---@field output string? The file the program makes, exactly as in `args`. It is made under a temporary name and put in place when the exit code is 0.
+---@field overwrite boolean? Let `output` replace an existing file; otherwise that is an error.
 
 ---@class ProcessResult
 ---@field code integer?
@@ -263,7 +265,7 @@ dirfleet.ffmpeg = {}
 function dirfleet.ffmpeg.available() end
 --- Runs FFmpeg with `args` (after -hide_banner -nostdin -progress pipe:1).
 --- With `duration` (seconds), progress reaches the job and `on_progress`.
----@param options { args: string[], duration: number?, on_progress: fun(fraction: number)?, timeout: number? }
+---@param options { args: string[], duration: number?, on_progress: fun(fraction: number)?, timeout: number?, output: string?, overwrite: boolean? }
 ---@return { code: integer?, ok: boolean, stderr: string }?, string?
 function dirfleet.ffmpeg.run(options) end
 ---@return string?

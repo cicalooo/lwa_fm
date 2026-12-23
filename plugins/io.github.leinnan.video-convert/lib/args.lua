@@ -10,7 +10,6 @@ local A = {}
 ---@field audio? boolean Keep the audio track (default true).
 ---@field start? number Start of the fragment, in seconds.
 ---@field finish? number End of the fragment, in seconds.
----@field overwrite? boolean Replace an existing output.
 
 A.formats = {
   { value = "mp4", label = "MP4 (H.264 + AAC)", ext = "mp4", encoder = "libx264" },
@@ -87,7 +86,7 @@ function A.build(input, output, o)
       add("-movflags", "+faststart")
     end
   end
-  add(o.overwrite and "-y" or "-n", output)
+  add(output)
   return args
 end
 

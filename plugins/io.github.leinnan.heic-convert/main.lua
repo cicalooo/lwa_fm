@@ -48,37 +48,42 @@ end
 
 ---@param o PhotoOptions
 ---@return string? error
-local function with_sips(input, output, o)
+local function with_sips(input, output, overwrite, o)
   local side = tonumber(o.side)
   local longest = side and sips_longest_side(input)
   if not (longest and longest > side) then
     o.side = nil
   end
-  local result, err = dirfleet.process.run({ cmd = "sips", args = args.sips(input, output, o) })
+  local result, err = dirfleet.process.run({
+    cmd = "sips",
+    args = args.sips(input, output, o),
+    output = output,
+    overwrite = overwrite,
+  })
   if not result then
     return err
   end
   if not result.ok then
     return (result.stderr .. "\n" .. result.stdout):match("Error[^\r\n]*") or "sips failed"
   end
-  if not dirfleet.fs.exists(output) then
-    return "sips wrote no file"
-  end
 end
 
 ---@param o PhotoOptions
 ---@return string? error
-local function with_ffmpeg(input, output, o)
+local function with_ffmpeg(input, output, overwrite, o)
   local version = dirfleet.ffmpeg.version()
   if not args.ffmpeg_supported(version) then
     return "Converting photos needs FFmpeg 8.1 or newer; found " .. version
   end
+  local function run()
+    return dirfleet.ffmpeg.run({ args = args.ffmpeg(input, output, o), output = output, overwrite = overwrite })
+  end
   o.grid = tonumber(o.side) ~= nil
-  local result, err = dirfleet.ffmpeg.run({ args = args.ffmpeg(input, output, o) })
+  local result, err = run()
   -- Small photos aren't split into tiles, so there is no grid to scale.
   if result and not result.ok and o.grid and result.stderr:find("matches no streams", 1, true) then
     o.grid = false
-    result, err = dirfleet.ffmpeg.run({ args = args.ffmpeg(input, output, o) })
+    result, err = run()
   end
   if not result then
     return err
@@ -101,9 +106,8 @@ local function convert(ctx, item, o, exists, select)
   if not output then
     return { skipped = true }
   end
-  o.overwrite = overwrite
   local run = dirfleet.os == "macos" and with_sips or with_ffmpeg
-  local err = run(item.path, output, o)
+  local err = run(item.path, output, overwrite, o)
   if err then
     return { error = err }
   end

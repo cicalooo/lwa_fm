@@ -11,7 +11,7 @@ pub mod trash_bin;
 mod worker;
 
 pub use naming::{copy_name, is_respelling, unique_name, validate_name};
-pub use worker::{FileOpEvent, Outcome, Worker};
+pub use worker::{FileOpEvent, Outcome, Worker, put_in_place};
 
 use crate::helper::on_disk;
 use std::path::{Path, PathBuf};

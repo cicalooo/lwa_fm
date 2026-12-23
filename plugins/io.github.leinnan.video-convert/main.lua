@@ -44,7 +44,6 @@ local function convert(ctx, item, o, exists, select)
   if not output then
     return { skipped = true }
   end
-  o.overwrite = overwrite
   local info = dirfleet.media.probe(item.path)
   local duration = info and info.duration
   if o.finish then
@@ -52,7 +51,12 @@ local function convert(ctx, item, o, exists, select)
   elseif o.start and duration then
     duration = duration - o.start
   end
-  local result, err = dirfleet.ffmpeg.run({ args = args.build(item.path, output, o), duration = duration })
+  local result, err = dirfleet.ffmpeg.run({
+    args = args.build(item.path, output, o),
+    output = output,
+    overwrite = overwrite,
+    duration = duration,
+  })
   if not result then
     return { error = err }
   end
