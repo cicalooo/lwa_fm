@@ -3,7 +3,7 @@
 //! On Windows this uses the same clipboard formats as Explorer (`CF_HDROP`
 //! plus `Preferred DropEffect`), so files can be copied between `DirFleet` and
 //! Explorer in both directions. On macOS it uses file URLs on the general
-//! pasteboard, as Finder does. On Linux Wayland it uses `wl-copy` / `wl-paste`
+//! pasteboard, as Finder does. On Linux Wayland it uses `wl-clipboard`
 //! (`text/uri-list`, `x-special/gnome-copied-files`, and KDE cut selection)
 //! with an in-process fallback. Elsewhere an in-process clipboard is used, and
 //! the paths are also put on the text clipboard as a `text/uri-list`.

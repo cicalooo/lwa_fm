@@ -149,6 +149,8 @@ libc = "0.2"
 libc = "0.2"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
+# Offers cut files in several formats at once; arboard already brings it in.
+wl-clipboard-rs = "0.9"
 wgpu = { version = "30", default-features = false, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
