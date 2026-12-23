@@ -240,13 +240,13 @@ impl ApplicationSettings {
     {
         #[cfg(target_os = "macos")]
         {
-            Command::new("open")
-                .current_dir(directory)
-                .arg("-a")
-                .arg(&self.terminal_path)
-                .arg(".")
-                .spawn()
-                .map(drop)
+            crate::helper::DetachedSpawn::spawn_detached(
+                Command::new("open")
+                    .current_dir(directory)
+                    .arg("-a")
+                    .arg(&self.terminal_path)
+                    .arg("."),
+            )
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
