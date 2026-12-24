@@ -1733,7 +1733,11 @@ fn restore_tabs(
     if let Some(workspace) = crate::app::dock::Workspace::restore(windows) {
         return workspace;
     }
-    let saved: Vec<&PathBuf> = saved.iter().filter(|path| path.is_dir()).collect();
+    let folders = dock::existing_folders(saved.iter().cloned().collect(), Path::is_dir);
+    let saved: Vec<&PathBuf> = saved
+        .iter()
+        .filter(|path| folders.contains(*path))
+        .collect();
     match saved.split_first() {
         Some((first, rest)) => {
             let mut tabs = crate::app::dock::Workspace::new(first);

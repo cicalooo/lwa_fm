@@ -8,9 +8,11 @@ use super::{MyTabViewer, TabData, TabId, TabRequests, TabStore};
 use crate::app::assets::AssetManager;
 use egui::Ui;
 use egui_dock::{DockArea, DockState, Style};
+use std::collections::HashSet;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 /// Names one OS window. [`WindowId::MAIN`] is egui's root viewport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,6 +114,36 @@ pub struct SavedWindow {
     layout: DockState<PathBuf>,
     /// Where it was on screen; the main window's place is kept by eframe.
     open_at: Option<egui::Rect>,
+}
+
+/// How long restored folders get to answer whether they still exist.
+const FOLDER_CHECK: Duration = Duration::from_millis(50);
+
+/// The `paths` that aren't known to be gone. They are asked all at once, and
+/// one that is slow to answer, like a network drive that is away, stays: its
+/// tab reads it in the background, while waiting here holds up the window.
+pub fn existing_folders(
+    mut paths: HashSet<PathBuf>,
+    is_dir: fn(&Path) -> bool,
+) -> HashSet<PathBuf> {
+    let (sender, answers) = mpsc::channel();
+    for path in paths.clone() {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            let exists = is_dir(&path);
+            sender.send((path, exists))
+        });
+    }
+    drop(sender);
+    let deadline = Instant::now() + FOLDER_CHECK;
+    while let Ok((path, exists)) =
+        answers.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        if !exists {
+            paths.remove(&path);
+        }
+    }
+    paths
 }
 
 /// Where a tab dragged out of a window was let go, in screen points.
@@ -327,9 +359,13 @@ impl Workspace {
     pub fn restore(saved: Vec<SavedWindow>) -> Option<Self> {
         let mut tabs = TabStore::default();
         let mut windows: Vec<Window> = Vec::new();
+        let paths = saved
+            .iter()
+            .flat_map(|window| window.layout.iter_all_tabs());
+        let folders = existing_folders(paths.map(|(_, path)| path.clone()).collect(), Path::is_dir);
         for saved in saved {
             let mut layout = saved.layout.filter_map_tabs(|path| {
-                let tab = path.is_dir().then(|| TabData::unloaded(path))?;
+                let tab = folders.contains(path).then(|| TabData::unloaded(path))?;
                 let id = tab.id;
                 tabs.insert(id, tab);
                 Some(id)
@@ -920,6 +956,21 @@ mod tests {
             ))
         );
         assert!(Workspace::restore(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn a_folder_slow_to_answer_does_not_hold_up_restoring() {
+        fn is_dir(path: &Path) -> bool {
+            if path.starts_with("/away") {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            path.starts_with("/there")
+        }
+        let paths = ["/away", "/there", "/gone"].map(PathBuf::from);
+        let started = Instant::now();
+        let kept = existing_folders(paths.into(), is_dir);
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(kept, ["/away", "/there"].map(PathBuf::from).into());
     }
 
     /// Saving leaves out tabs without a single folder, and restoring those
