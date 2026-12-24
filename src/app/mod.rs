@@ -66,6 +66,7 @@ mod trash_view;
 pub mod ui;
 #[cfg(test)]
 mod ui_tests;
+mod visits;
 #[cfg(test)]
 mod workflow_tests;
 
@@ -150,6 +151,9 @@ pub struct App {
     /// Recently opened folders, newest first.
     #[serde(default)]
     recent_folders: Vec<PathBuf>,
+    /// Every folder opened lately, for jumping to one by a part of its name.
+    #[serde(default)]
+    folder_visits: visits::FolderVisits,
     /// [`open_history::generation`] the views were last sorted for.
     open_history_generation: u64,
     /// Whether the window had focus last frame.
@@ -640,6 +644,7 @@ impl Default for App {
             open_tabs: Vec::new(),
             windows: Vec::new(),
             recent_folders: Vec::new(),
+            folder_visits: visits::FolderVisits::default(),
             open_history_generation: open_history::generation(),
             window_focused: true,
             settings: ApplicationSettings::default(),
@@ -821,10 +826,12 @@ impl App {
                             && !crate::fileops::exists(folder)
                         {
                             self.recent_folders.retain(|recent| recent != folder);
+                            self.folder_visits.forget(folder);
                         } else if let CurrentPath::One(folder) = &path {
                             self.recent_folders.retain(|recent| recent != folder);
                             self.recent_folders.insert(0, folder.clone());
                             self.recent_folders.truncate(12);
+                            self.folder_visits.visit(folder);
                         }
                         // Opening a folder ends the search (the history keeps
                         // it), unless a history entry is being restored.
@@ -1242,10 +1249,10 @@ impl App {
                         )
                     })
                     .collect();
-                let recent: &[PathBuf] = if self.settings.show_recent_folders {
-                    &self.recent_folders
+                let recent = if self.settings.show_recent_folders {
+                    self.folder_visits.ranked()
                 } else {
-                    &[]
+                    Vec::new()
                 };
                 let Some(tab) = self.tabs.get_current_tab() else {
                     return;
@@ -1254,7 +1261,7 @@ impl App {
                     && let Some(path) = tab.current_path.single_path()
                 {
                     tab.path_edit =
-                        Some(DirectoryPathInfo::build(&path).with_shortcuts(favorites, recent));
+                        Some(DirectoryPathInfo::build(&path).with_shortcuts(favorites, &recent));
                     ctx.memory_mut(|memory| {
                         memory.request_focus(egui::Id::unique(("path_editor", tab.id)));
                     });
@@ -1430,21 +1437,20 @@ impl App {
                     self.command_palette.commands.extend(drive_commands);
                     let plugin_commands = self.plugin_palette_commands(ctx);
                     self.command_palette.commands.extend(plugin_commands);
-                    self.command_palette
-                        .commands
-                        .extend(self.recent_folders.iter().skip(1).map(|folder| {
-                            command_palette::ValidAction {
+                    let folders = self.folder_visits.ranked();
+                    self.command_palette.commands.extend(
+                        folders
+                            .iter()
+                            .filter(|folder| **folder != current_path)
+                            .map(|folder| command_palette::ValidAction {
                                 action: ActionToPerform::TabAction(
                                     TabTarget::ActiveTab,
-                                    TabAction::ChangePaths(folder.clone().into()),
+                                    TabAction::ChangePaths(CurrentPath::One(folder.clone())),
                                 ),
-                                name: Cow::Owned(format!(
-                                    "Go to recent folder: {}",
-                                    folder.display()
-                                )),
+                                name: Cow::Owned(format!("Go to {}", folder.display())),
                                 shortcut: None,
-                            }
-                        }));
+                            }),
+                    );
                     self.command_palette.commands.extend(
                         saved_searches::load_saved(ctx)
                             .searches
