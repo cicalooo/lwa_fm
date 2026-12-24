@@ -26,6 +26,8 @@ mod paths;
 mod plugins;
 #[cfg(feature = "profiling")]
 mod profiler;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod single_instance;
 mod watcher;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_dnd;
@@ -53,6 +55,14 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
     let present_mode = egui_mev_app::gpu::present_mode("LWA_FM_PRESENT_MODE");
+    // A present mode is there to diagnose the copy it starts.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if present_mode == wgpu::PresentMode::AutoVsync
+        && single_instance::hand_off(&app::get_starting_path())
+    {
+        return Ok(());
+    }
+
     paths::migrate_legacy_paths();
 
     #[cfg(feature = "profiling")]
@@ -111,13 +121,19 @@ fn main() -> anyhow::Result<()> {
 /// Runs the app with Vulkan, or with OpenGL as well where that has no GPU.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn run(options: eframe::NativeOptions) -> eframe::Result {
+    let mut listener = paths::owns_settings()
+        .then(single_instance::listen)
+        .flatten();
     let started = std::cell::Cell::new(false);
-    let run = |options| {
+    let mut run = |options| {
         eframe::run_native(
             APP_NAME,
             options,
             Box::new(|cc| {
                 started.set(true);
+                if let Some(listener) = listener.take() {
+                    single_instance::serve(listener, cc.egui_ctx.clone());
+                }
                 Ok(Box::new(app::App::new(cc)))
             }),
         )

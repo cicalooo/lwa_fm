@@ -1655,6 +1655,15 @@ impl eframe::App for App {
         eframe::set_value(storage, eframe::APP_KEY, self);
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // `ui` opens the window for a launch, and doesn't run while the main
+        // window is hidden.
+        if crate::single_instance::waiting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        }
+    }
+
     #[allow(unused_variables)]
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -1676,6 +1685,12 @@ impl eframe::App for App {
         self.drain_command_queue(&ctx);
         #[cfg(windows)]
         self.show_pending_system_menu(&ctx);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(folder) = crate::single_instance::next_folder() {
+            self.tabs.open_window_at(&folder);
+            // One a frame, as each window takes its token from the environment.
+            ctx.request_repaint();
+        }
         self.poll_drives(&ctx);
         self.poll_plugins();
         self.process_file_system_changes(&ctx);
@@ -1783,7 +1798,7 @@ fn parse_cli_path(args: impl IntoIterator<Item = String>) -> Option<PathBuf> {
     None
 }
 
-fn get_starting_path() -> PathBuf {
+pub fn get_starting_path() -> PathBuf {
     if let Some(path) = parse_cli_path(std::env::args()) {
         return path;
     }
