@@ -4,7 +4,7 @@
 use super::ui_tests::{app_loop_harness, settle, wait};
 use super::*;
 use super::{commands::ModalWindow, dock::TabData, dock::Workspace};
-use egui::{Key, Modifiers};
+use egui::{Event, Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable as _};
 
 /// A folder of its own, and the app showing it.
@@ -91,6 +91,28 @@ impl Session {
 
     /// Types like a keyboard does: a key press together with its text, in one
     /// frame.
+    fn type_text(&mut self, text: &str) {
+        for letter in text.chars() {
+            let key = if letter == ' ' {
+                Key::Space
+            } else {
+                Key::from_name(&letter.to_uppercase().to_string()).expect("a key")
+            };
+            let press = |pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            let events = &mut self.harness.input_mut().events;
+            events.extend([press(true), Event::Text(letter.to_string())]);
+            self.harness.step();
+            self.harness.input_mut().events.push(press(false));
+            self.harness.step();
+        }
+    }
+
     fn press(&mut self, modifiers: Modifiers, key: Key) {
         self.harness.key_press_modifiers(modifiers, key);
         settle(&mut self.harness);
@@ -115,6 +137,38 @@ impl Drop for Session {
         while COMMANDS_QUEUE.pop().is_some() {}
         let _ = std::fs::remove_dir_all(&self.base);
     }
+}
+
+#[test]
+fn every_letter_and_a_space_jump_to_names() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new(
+        "typing",
+        &[
+            "apple.txt",
+            "banana.txt",
+            "image.png",
+            "my file.txt",
+            "myth.txt",
+        ],
+    );
+    for (typed, name) in [("a", "apple.txt"), ("i", "image.png"), ("b", "banana.txt")] {
+        session.press(Modifiers::NONE, Key::Escape);
+        session.type_text(typed);
+        assert_eq!(session.selected(), [name], "typed {typed}");
+        // Long enough for the next letters to start a new name.
+        for _ in 0..70 {
+            session.harness.step();
+        }
+    }
+    session.type_text("my ");
+    assert_eq!(session.selected(), ["my file.txt"]);
+    assert!(!session.tab().quick_look, "the space was part of the name");
+    for _ in 0..70 {
+        session.harness.step();
+    }
+    session.type_text(" ");
+    assert!(session.tab().quick_look, "on its own it previews");
 }
 
 #[cfg(unix)]

@@ -208,7 +208,16 @@ impl MyTabViewer<'_> {
         let last = len - 1;
         let columns = columns.max(1);
         let page = page_rows.max(1) * columns;
+        // Mid-word, a space belongs to the name being typed.
+        let types_space = self.continues_typed_name(ui, tab, " ");
         let (modifiers, key) = ui.input(|i| {
+            // Letters are only commands together with Ctrl; on their own they
+            // are the start of a name to jump to.
+            let is_command = |key: Key| match key {
+                Key::A | Key::I => i.modifiers.command,
+                Key::Space => !(types_space && i.modifiers.is_none()),
+                _ => true,
+            };
             let key = [
                 Key::ArrowDown,
                 Key::ArrowUp,
@@ -225,7 +234,7 @@ impl MyTabViewer<'_> {
                 Key::Escape,
             ]
             .into_iter()
-            .find(|key| i.key_pressed(*key));
+            .find(|key| i.key_pressed(*key) && is_command(*key));
             (i.modifiers, key)
         });
 
@@ -285,6 +294,25 @@ impl MyTabViewer<'_> {
             return;
         }
         self.type_to_select(ui, tab);
+    }
+
+    /// Whether `more` typed now would still spell the name of an item that
+    /// the letters typed just before began.
+    fn continues_typed_name(&self, ui: &Ui, tab: &TabData, more: &str) -> bool {
+        let id = Id::unique("type_to_select").with(self.active_tab);
+        let Some(state) = ui.data(|d| d.get_temp::<TypeToSelect>(id)) else {
+            return false;
+        };
+        if state.prefix.is_empty()
+            || ui.input(|i| i.time) - state.last_input >= TYPE_TO_SELECT_TIMEOUT
+        {
+            return false;
+        }
+        let name = state.prefix + more;
+        let folded = tab.listing.folded_names();
+        tab.visible_entries
+            .iter()
+            .any(|&index| folded.get(index as usize).starts_with(&name))
     }
 
     /// Jumps to the next entry whose name starts with the typed prefix.
