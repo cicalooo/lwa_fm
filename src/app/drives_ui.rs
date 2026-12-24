@@ -47,17 +47,14 @@ pub struct DrivesState {
 }
 
 impl DrivesState {
-    /// List the drives now and keep watching for changes.
+    /// Start listing the drives and watching for changes.
     pub fn start(ctx: &Context) -> Self {
-        let list = drives::list();
+        // The first list is read in the background too: a drive slow to answer
+        // must not hold up the window.
+        let monitor = Poller::start(ctx, DRIVE_POLL_INTERVAL, Vec::new(), drives::list);
+        monitor.refresh_now();
         Self {
-            monitor: Some(Poller::start(
-                ctx,
-                DRIVE_POLL_INTERVAL,
-                list.clone(),
-                drives::list,
-            )),
-            list,
+            monitor: Some(monitor),
             ..Default::default()
         }
     }
@@ -143,7 +140,8 @@ impl App {
             return;
         };
         let (added, removed) = drives::diff(&self.drives.list, &latest);
-        let notify = self.settings.notify_drive_changes;
+        // The first list only says what was there all along.
+        let notify = self.settings.notify_drive_changes && !self.drives.list.is_empty();
         for drive in &removed {
             if self.drives.ejected.remove(&drive.mount).is_some() {
                 continue;

@@ -6,13 +6,17 @@ use std::{ffi::OsStr, path::Path};
 use super::{Drive, DriveKind, unix};
 
 pub fn list() -> Vec<Drive> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    // Sizes are only read for the drives shown: asking an automount point for
+    // its size mounts it, which takes seconds when its server is away.
+    let mut disks =
+        sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing());
     disks
-        .iter()
+        .iter_mut()
         .filter(|disk| {
             unix::linux_should_show(disk.mount_point(), &disk.file_system().to_string_lossy())
         })
         .map(|disk| {
+            disk.refresh_specifics(sysinfo::DiskRefreshKind::nothing().with_storage());
             let removable =
                 disk.is_removable() || unix::linux_is_removable_mount(disk.mount_point());
             let kind = unix::kind_for(&disk.file_system().to_string_lossy(), removable);
