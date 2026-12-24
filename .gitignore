@@ -16,3 +16,8 @@ static/icon.icns
 static/resources
 *.pkg
 *.app
+
+# What a failed snapshot test leaves for a look
+tests/snapshots/*.diff.png
+tests/snapshots/*.new.png
+tests/snapshots/*.old.png
