@@ -2,7 +2,12 @@ pub mod context_menu;
 
 use crate::helper::DetachedSpawn;
 use anyhow::Context;
-use std::{ffi::OsStr, iter::once, os::windows::ffi::OsStrExt};
+use std::{
+    ffi::OsStr,
+    iter::once,
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 use windows::{
     Win32::{
         Foundation::{HINSTANCE, HWND},
@@ -10,6 +15,52 @@ use windows::{
     },
     core::PCWSTR,
 };
+
+/// Whether `path` is a program that can be started. Apps from the Store have
+/// a stand-in that runs but can't be opened, so `Path::is_file` misses them.
+pub fn is_program(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|meta| !meta.is_dir())
+}
+
+/// Windows Terminal, or the best of the other terminals installed.
+/// PowerShell is part of every Windows.
+pub fn default_terminal() -> String {
+    let below = |variable: &str, program: &str| {
+        std::env::var_os(variable).map(|folder| PathBuf::from(folder).join(program))
+    };
+    [
+        below("LOCALAPPDATA", r"Microsoft\WindowsApps\wt.exe"),
+        below("ProgramFiles", r"Alacritty\alacritty.exe"),
+        below("ProgramFiles", r"PowerShell\7\pwsh.exe"),
+        below("LOCALAPPDATA", r"Microsoft\WindowsApps\pwsh.exe"),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|program| is_program(program))
+    .or_else(|| {
+        below(
+            "SystemRoot",
+            r"System32\WindowsPowerShell\v1.0\powershell.exe",
+        )
+    })
+    .unwrap_or_else(|| PathBuf::from("powershell.exe"))
+    .display()
+    .to_string()
+}
+
+/// Opens the terminal `program` in `directory`.
+pub fn open_terminal(program: &str, directory: &Path) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(program);
+    command.current_dir(directory);
+    // Windows Terminal starts where its profile says unless told otherwise.
+    if Path::new(program)
+        .file_stem()
+        .is_some_and(|name| name.eq_ignore_ascii_case("wt"))
+    {
+        command.arg("-d").arg(directory);
+    }
+    command.spawn().map(drop)
+}
 
 pub fn display_in_explorer(path: impl AsRef<OsStr>) -> anyhow::Result<()> {
     std::process::Command::new("explorer.exe")

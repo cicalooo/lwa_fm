@@ -713,6 +713,14 @@ impl App {
                 value.settings.terminal_path = crate::linux_tools::default_terminal();
             }
 
+            // The default of older versions, which few people have installed.
+            #[cfg(windows)]
+            if value.settings.terminal_path == r"C:\Program Files\Alacritty\alacritty.exe"
+                && !crate::windows_tools::is_program(Path::new(&value.settings.terminal_path))
+            {
+                value.settings.terminal_path = crate::windows_tools::default_terminal();
+            }
+
             value.load_locations(&cc.egui_ctx);
             value.tabs = restore_tabs(std::mem::take(&mut value.windows), &value.open_tabs);
             value.sync_drive_targets();
@@ -1178,13 +1186,12 @@ impl App {
             } => self.drive_ejected(mount, &name, result),
             ActionToPerform::RestoreTrashSelection => self.restore_trash_selection(ctx),
             ActionToPerform::OpenInTerminal(path_buf) => {
-                match self.settings.open_in_terminal(&path_buf) {
-                    Ok(()) => {
-                        toast!(Success, "Open in terminal");
-                    }
-                    Err(_) => {
-                        toast!(Error, "Failed to open directory");
-                    }
+                if let Err(error) = self.settings.open_in_terminal(&path_buf) {
+                    toast!(
+                        Error,
+                        "Could not start the terminal {}: {error}. You can choose another in Settings.",
+                        self.settings.terminal_path
+                    );
                 }
             }
             ActionToPerform::CloseActiveModalWindow => {

@@ -1,5 +1,5 @@
 use std::path::Path;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 use egui::{Modal, Response, RichText, Ui, Vec2, vec2};
@@ -157,7 +157,7 @@ impl Default for ApplicationSettings {
     fn default() -> Self {
         Self {
             #[cfg(windows)]
-            terminal_path: "C:\\Program Files\\Alacritty\\alacritty.exe".into(),
+            terminal_path: crate::windows_tools::default_terminal(),
             #[cfg(target_os = "macos")]
             terminal_path: "Terminal".into(),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -254,10 +254,7 @@ impl ApplicationSettings {
         }
         #[cfg(windows)]
         {
-            Command::new(&self.terminal_path)
-                .current_dir(directory)
-                .spawn()
-                .map(drop)
+            crate::windows_tools::open_terminal(&self.terminal_path, directory.as_ref())
         }
     }
 
@@ -471,8 +468,10 @@ impl ApplicationSettings {
     fn general_page(&mut self, ui: &mut Ui) {
         #[cfg(all(unix, not(target_os = "macos")))]
         let found = crate::linux_tools::command_exists(&self.terminal_path);
-        #[cfg(not(all(unix, not(target_os = "macos"))))]
-        let found = cfg!(target_os = "macos") || Path::new(&self.terminal_path).is_file();
+        #[cfg(target_os = "macos")]
+        let found = true;
+        #[cfg(windows)]
+        let found = crate::windows_tools::is_program(Path::new(&self.terminal_path));
         ui::settings_group(ui, "Apps", |group| {
             group.row(
                 "Terminal",
