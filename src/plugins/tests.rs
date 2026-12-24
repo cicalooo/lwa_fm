@@ -89,6 +89,61 @@ fn video_args_other_formats() {
     assert!(mp3.contains("-vn -c:a libmp3lame -q:a 2"), "{mp3}");
 }
 
+#[test]
+fn video_args_nvenc() {
+    let quality = ffmpeg_args("{ format = 'mp4', quality = 'high', nvenc = true }").join(" ");
+    assert!(
+        quality.contains(
+            "-c:v h264_nvenc -rc vbr -cq 17 -b:v 0 -maxrate 200000000 -bufsize 400000000 -preset p7"
+        ),
+        "{quality}"
+    );
+    // Only H.264 is encoded there.
+    let webm = ffmpeg_args("{ format = 'webm', nvenc = true }").join(" ");
+    assert!(webm.contains("-c:v libvpx-vp9"), "{webm}");
+}
+
+#[test]
+fn video_args_target_size() {
+    let rates = "quality = 'size', video_rate = 900000, audio_rate = 64000";
+    for (format, expected) in [
+        (
+            "'mp4', nvenc = true",
+            "-c:v h264_nvenc -b:v 900000 -maxrate 1800000 -bufsize 1800000 -preset p5",
+        ),
+        (
+            "'mkv'",
+            "-c:v libx264 -b:v 900000 -maxrate 1800000 -bufsize 1800000 -preset medium",
+        ),
+        ("'webm'", "-c:v libvpx-vp9 -b:v 900000 -row-mt 1"),
+    ] {
+        let args = ffmpeg_args(&format!("{{ format = {format}, {rates} }}")).join(" ");
+        assert!(args.contains(expected), "{args}");
+        assert!(args.contains("-b:a 64000"), "{args}");
+        assert!(!args.contains("-crf") && !args.contains("-cq"), "{args}");
+    }
+
+    let code = bundled("io.github.leinnan.video-convert");
+    let vm = vm(&code, None);
+    let rates = |bytes: &str, seconds: u32, audio: bool| {
+        vm.lua
+            .load(format!(
+                "local a = require('lib.args'); local least = a.least_bytes({seconds}, {audio}); return a.rates({bytes}, {seconds}, {audio})"
+            ))
+            .eval::<(u64, u64)>()
+            .expect("rates")
+    };
+    let (video, audio) = rates("10 * 1024 * 1024", 60, true);
+    let bytes = (video + audio) * 60 / 8;
+    assert!((9_900_000..10_485_760).contains(&bytes), "{bytes}");
+    assert_eq!(rates("10 * 1024 * 1024", 60, false).1, 0);
+    // The smallest size allowed still leaves something for the picture.
+    let (video, audio) = rates("least", 600, true);
+    assert!(video >= 49_999 && audio == 48_000, "{video} {audio}");
+    // FFmpeg refuses rates that don't fit 32 bits.
+    assert_eq!(rates("1e12", 1, true), (100_000_000, 192_000));
+}
+
 /// `lib/args.lua` of the HEIC converter: `function` called with a Lua options table.
 fn heic_args(function: &str, options: &str) -> String {
     let code = bundled("io.github.leinnan.heic-convert");
@@ -440,6 +495,84 @@ fn real_ffmpeg_converts_mov_to_mp4() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Target sizes are kept to, and what NVENC can't encode falls back to the
+/// CPU. Needs `FFmpeg` installed; run with `--ignored`.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn real_ffmpeg_keeps_to_a_target_size() {
+    let (ffmpeg, _) = crate::app::assets::ffmpeg_tool_paths();
+    let dir = temp_dir("video_target_size");
+    let code = bundled("io.github.leinnan.video-convert");
+    let vm = vm(&code, Some(JobLink::new(1)));
+    // NVENC overshoots a lot on the first, and refuses the second for its size.
+    for (name, pattern) in [
+        ("zoom", "mandelbrot=size=640x360:rate=30:end_scale=0.01"),
+        ("tiny", "testsrc2=size=128x96:rate=25"),
+    ] {
+        let source = dir.join(format!("{name}.mov"));
+        let made = Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", pattern])
+            .args(["-f", "lavfi", "-i", "sine", "-t", "6"])
+            .args(["-c:v", "libx264", "-c:a", "aac"])
+            .arg(&source)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success());
+        let context = CallContext {
+            dir: Some(dir.clone()),
+            targets: vec![target(&source)],
+            ..Default::default()
+        };
+        let ctx = vm.context(&context).expect("ctx");
+        let item: Table = ctx
+            .get::<Table>("targets")
+            .and_then(|targets| targets.get(1))
+            .expect("item");
+        let form: super::form::Form = mlua::LuaSerdeExt::from_value(
+            &vm.lua,
+            call(&vm, &["actions", "convert", "form"], &context),
+        )
+        .expect("valid form");
+        form.check().expect("schema");
+        let convert = |size: f64, format: &str, encoder: &str| {
+            let mut values = form.initial_values(None);
+            values.insert("quality".into(), "size".into());
+            values.insert("size".into(), size.into());
+            values.insert("format".into(), format.into());
+            values.insert("encoder".into(), encoder.into());
+            values.insert("exists".into(), "overwrite".into());
+            let values: Value = mlua::LuaSerdeExt::to_value(&vm.lua, &values).expect("values");
+            let run = |handler: &str, args: (Table, Value, Value)| -> Value {
+                let handler = vm
+                    .handler(&["actions", "convert", handler])
+                    .expect("handler");
+                vm.call(&handler, args, None).expect("runs")
+            };
+            let refused = run("validate", (ctx.clone(), values.clone(), Value::Nil));
+            let failed = run(
+                "run_item",
+                (ctx.clone(), Value::Table(item.clone()), values),
+            );
+            assert_eq!(refused.is_nil(), failed.is_nil(), "{refused:?} {failed:?}");
+            failed.is_nil()
+        };
+        for (format, encoder) in [("mp4", "nvenc"), ("mkv", "cpu"), ("webm", "cpu")] {
+            for size in [0.2, 1.0] {
+                assert!(convert(size, format, encoder), "{name} {format} {size}");
+                let made = std::fs::metadata(dir.join(format!("{name}.{format}")))
+                    .expect("converted")
+                    .len();
+                let limit = (size * 1024.0 * 1024.0) as u64;
+                eprintln!("{name} {format} {encoder}: {made} of {limit}");
+                assert!(made <= limit, "{name} {format}: {made} of {limit}");
+            }
+        }
+        // Six seconds with sound need 0.08 MB at the lowest rates.
+        assert!(!convert(0.05, "mp4", "nvenc"), "{name} at 0.05 MB");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The width `sips` reads from an image.
 #[cfg(target_os = "macos")]
 fn sips_width(path: &Path) -> u32 {
@@ -732,7 +865,7 @@ fn plugin_ui_snapshots() {
     let form: super::form::Form = mlua::LuaSerdeExt::from_value(&vm.lua, form).expect("form");
     let mut state = super::form::FormState::new(form, None);
     state.values.insert("range".into(), "part".into());
-    let mut harness = snapshot_harness(egui::vec2(520.0, 460.0), move |ui| {
+    let mut harness = snapshot_harness(egui::vec2(520.0, 490.0), move |ui| {
         state.ui(ui, "Convert video…");
     });
     harness.run_steps(4);
