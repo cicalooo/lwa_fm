@@ -104,6 +104,8 @@ egui_mev_theme = { git = "https://github.com/Leinnan/egui_mev_toolkit", rev = "a
 egui_mev_widgets = { git = "https://github.com/Leinnan/egui_mev_toolkit", rev = "a075ab322ff54f59ed4bd10845cb593aa24ed4d3" }
 
 [patch.crates-io]
+# Keeps other windows drawing while the main one is hidden on Wayland; see vendor/PROVENANCE.md.
+eframe = { path = "vendor/eframe" }
 puffin = { git = "https://github.com/EmbarkStudios/puffin.git", rev = "7e08a533f9debfb7d051547263d2ab84c666314f" }
 
 [target.'cfg(windows)'.dependencies]
