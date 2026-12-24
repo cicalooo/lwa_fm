@@ -19,6 +19,12 @@ pub fn device(path: &Path) -> Option<u64> {
         .map(|meta| meta.dev())
 }
 
+/// The number of the volume, which is only known on Unix.
+#[cfg(not(unix))]
+pub const fn device(_: &Path) -> Option<u64> {
+    None
+}
+
 /// Whether `src` can be renamed into the folder `dst` instead of copied. A
 /// guess in rare cases (bind mounts, drives mounted in a folder), so a rename
 /// can still fail.

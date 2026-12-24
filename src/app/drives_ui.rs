@@ -4,6 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -21,6 +22,7 @@ use egui_mev_tasks::Poller;
 
 use crate::{
     drives::{self, Drive},
+    fileops::volume,
     locations::Locations,
     toast,
 };
@@ -33,10 +35,74 @@ const EJECTED_GRACE: Duration = Duration::from_secs(10);
 /// notification plumbing.
 const DRIVE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Folders shown in a window lately, with the free space where they really
+/// are. That isn't always a drive in the list: `/tmp` is often kept in memory.
+#[derive(Clone, Default)]
+struct FolderSpaces(Arc<Mutex<HashMap<PathBuf, FolderSpace>>>);
+
+struct FolderSpace {
+    shown: Instant,
+    /// `None` until it has been looked up.
+    found: Option<Space>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Space {
+    free: u64,
+    /// The number of the volume.
+    volume: Option<u64>,
+}
+
+impl FolderSpaces {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<PathBuf, FolderSpace>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Looks up the space of every folder still shown. A network folder can
+    /// take its time, so this runs in the background.
+    fn update(&self, ctx: &Context) {
+        // Kept for a while, so going back shows the last value at once.
+        self.lock()
+            .retain(|_, space| space.shown.elapsed() < Duration::from_mins(10));
+        let folders: Vec<PathBuf> = self
+            .lock()
+            .iter()
+            .filter(|(_, space)| space.shown.elapsed() < DRIVE_POLL_INTERVAL * 2)
+            .map(|(folder, _)| folder.clone())
+            .collect();
+        for folder in folders {
+            let found = volume::free_space(&folder).map(|free| Space {
+                free,
+                volume: volume::device(&folder),
+            });
+            if let Some(space) = self.lock().get_mut(&folder)
+                && space.found != found
+            {
+                space.found = found;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// The space where `folder` is, and whether it was asked for before: the
+    /// first time it isn't known yet.
+    fn of(&self, folder: &Path) -> (Option<Space>, bool) {
+        let shown = Instant::now();
+        if let Some(space) = self.lock().get_mut(folder) {
+            space.shown = shown;
+            return (space.found, true);
+        }
+        let space = FolderSpace { shown, found: None };
+        self.lock().insert(folder.to_path_buf(), space);
+        (None, false)
+    }
+}
+
 #[derive(Default)]
 pub struct DrivesState {
     pub list: Vec<Drive>,
     monitor: Option<Poller<Vec<Drive>>>,
+    spaces: FolderSpaces,
     /// Drives whose eject is running in the background.
     ejecting: HashSet<PathBuf>,
     /// Drives ejected moments ago: hidden, and their disappearance is no
@@ -51,12 +117,32 @@ impl DrivesState {
     pub fn start(ctx: &Context) -> Self {
         // The first list is read in the background too: a drive slow to answer
         // must not hold up the window.
-        let monitor = Poller::start(ctx, DRIVE_POLL_INTERVAL, Vec::new(), drives::list);
+        let spaces = FolderSpaces::default();
+        let (shown, repaint) = (spaces.clone(), ctx.clone());
+        let monitor = Poller::start(ctx, DRIVE_POLL_INTERVAL, Vec::new(), move || {
+            shown.update(&repaint);
+            drives::list()
+        });
         monitor.refresh_now();
         Self {
             monitor: Some(monitor),
+            spaces,
             ..Default::default()
         }
+    }
+
+    /// The free space in `folder` when it isn't on `drive` after all, but on
+    /// a volume mounted there that isn't listed as a drive.
+    fn free_elsewhere(&self, folder: &Path, drive: &Drive) -> Option<u64> {
+        let monitor = self.monitor.as_ref().filter(|_| cfg!(unix))?;
+        let (found, asked) = self.spaces.of(folder);
+        // The drive's volume is looked up like any other folder's.
+        let (drive, asked_drive) = self.spaces.of(&drive.mount);
+        if !(asked && asked_drive) {
+            monitor.refresh_now();
+        }
+        let (found, drive) = (found?, drive?);
+        (found.volume != drive.volume).then_some(found.free)
     }
 
     /// A fixed list, without monitoring (tests and snapshots).
@@ -186,9 +272,9 @@ impl App {
     /// Free space of the drive `folder` is on, and an eject button when
     /// it can be ejected, for the status bar.
     pub(crate) fn drive_status(&self, ui: &mut Ui, folder: Option<&Path>) {
-        let Some(drive) = folder
+        let Some((folder, drive)) = folder
             .filter(|folder| folder.is_absolute())
-            .and_then(|folder| self.drives.drive_for(folder))
+            .and_then(|folder| Some((folder, self.drives.drive_for(folder)?)))
         else {
             return;
         };
@@ -196,7 +282,9 @@ impl App {
             return;
         }
         ui.separator();
-        if drive.total > 0 {
+        if let Some(free) = self.drives.free_elsewhere(folder, drive) {
+            ui.weak(format!("{} free", format_bytes(free)));
+        } else if drive.total > 0 {
             ui.weak(format!("{} free", format_bytes(drive.available)))
                 .on_hover_text(drive_tooltip(drive));
         }
@@ -294,7 +382,12 @@ impl App {
             let Some(tab) = self.tabs.get_tab_by_id(id) else {
                 continue;
             };
-            let Some(next) = path_off_drive(&tab.current_path, mount, &fallback) else {
+            // A link to a folder on the drive keeps it just as busy.
+            let linked = tab
+                .real_folder()
+                .filter(|real| drives::is_under(real, mount))
+                .map(|_| CurrentPath::One(fallback.clone()));
+            let Some(next) = path_off_drive(&tab.current_path, mount, &fallback).or(linked) else {
                 continue;
             };
             moved += 1;
