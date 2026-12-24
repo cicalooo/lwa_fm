@@ -13,6 +13,8 @@ pub mod data;
 mod drives;
 mod fileops;
 mod fs_enum;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod gpu;
 mod helper;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod linux_tools;
@@ -50,6 +52,7 @@ embed_plist::embed_info_plist!("../static/Info.plist");
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> anyhow::Result<()> {
+    let present_mode = egui_mev_app::gpu::present_mode("LWA_FM_PRESENT_MODE");
     paths::migrate_legacy_paths();
 
     #[cfg(feature = "profiling")]
@@ -85,11 +88,11 @@ fn main() -> anyhow::Result<()> {
         },
         ..Default::default()
     };
-    egui_mev_app::gpu::apply(
-        &mut native_options,
-        egui_mev_app::gpu::present_mode("LWA_FM_PRESENT_MODE"),
-    );
+    egui_mev_app::gpu::apply(&mut native_options, present_mode);
 
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = run(native_options);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
     let result = eframe::run_native(
         APP_NAME,
         native_options,
@@ -103,4 +106,29 @@ fn main() -> anyhow::Result<()> {
     result
         .map_err(|e| anyhow::anyhow!(e.to_string()))
         .context("Failed to run native")
+}
+
+/// Runs the app with Vulkan, or with OpenGL as well where that has no GPU.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run(options: eframe::NativeOptions) -> eframe::Result {
+    let started = std::cell::Cell::new(false);
+    let run = |options| {
+        eframe::run_native(
+            APP_NAME,
+            options,
+            Box::new(|cc| {
+                started.set(true);
+                Ok(Box::new(app::App::new(cc)))
+            }),
+        )
+    };
+    let mut vulkan = options.clone();
+    gpu::vulkan_only(&mut vulkan);
+    match run(vulkan) {
+        Err(error) if !started.get() => {
+            log::info!("Starting again with OpenGL as well: {error}");
+            run(options)
+        }
+        result => result,
+    }
 }
