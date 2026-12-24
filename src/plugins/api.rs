@@ -850,7 +850,7 @@ fn ffmpeg_tools(lua: &Lua) -> mlua::Result<(PathBuf, PathBuf)> {
         job.report(0.0, Some("Waiting for FFmpeg to download…".into()), true);
     }
     let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(180) && !cancel.load(Ordering::Acquire) {
+    while started.elapsed() < Duration::from_mins(3) && !cancel.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(500));
         let tools = crate::app::assets::ffmpeg_tool_paths();
         if tools.0.is_file() {

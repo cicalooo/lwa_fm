@@ -132,9 +132,11 @@ impl EntryFlags {
     }
 }
 
-/// The one hidden rule: a hidden name (see [`is_hidden_name`]) or the hidden
-/// attribute: Explorer's hidden or system attribute on Windows, the
-/// `UF_HIDDEN` flag (`chflags hidden`, as on `~/Library`) on macOS.
+/// The one hidden rule: a hidden name or the hidden attribute.
+///
+/// See [`is_hidden_name`] for names. The attribute is Explorer's hidden or
+/// system attribute on Windows, and the `UF_HIDDEN` flag (`chflags hidden`,
+/// as on `~/Library`) on macOS.
 #[inline]
 #[must_use]
 pub fn is_hidden_entry(name: &str, meta: &DirEntryMetaData) -> bool {

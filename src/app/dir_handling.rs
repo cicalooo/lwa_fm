@@ -494,7 +494,6 @@ impl Walk<'_> {
         {
             return;
         }
-        drop(sink);
         let listing = builder.finish();
         if listing.is_empty() {
             return;

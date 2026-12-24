@@ -8,7 +8,6 @@ mod linux;
 mod macos;
 // Mount-table parsing and filters are plain functions, compiled everywhere
 // so their tests run on every platform.
-#[cfg_attr(not(unix), allow(dead_code))]
 mod unix;
 #[cfg(windows)]
 mod windows;

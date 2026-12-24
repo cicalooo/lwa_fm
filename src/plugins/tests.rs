@@ -423,7 +423,9 @@ fn real_ffmpeg_converts_mov_to_mp4() {
     let values = mlua::LuaSerdeExt::to_value(&vm.lua, &values).expect("values");
     let result: Value = vm.call(&convert, (ctx, item, values), None).expect("runs");
     assert!(result.is_table(), "{result:?}");
-    assert!(std::fs::read(&output).expect("read") == before);
+    // Not `assert_eq!`, which would print both videos.
+    let unchanged = std::fs::read(&output).expect("read") == before;
+    assert!(unchanged, "a failed conversion keeps the old file");
 
     let fragment = dir.join("clip (2).mp4");
     let probe = vm

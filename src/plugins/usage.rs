@@ -97,6 +97,7 @@ fn disk_bytes(metadata: &std::fs::Metadata, linked: &mut LinkedFiles) -> Option<
 
 /// Stable Rust has no file identity here, so hardlinks count once each.
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
 fn disk_bytes(metadata: &std::fs::Metadata, _linked: &mut LinkedFiles) -> Option<u64> {
     Some(if metadata.is_file() {
         metadata.len()

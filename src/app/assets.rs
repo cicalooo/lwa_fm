@@ -1569,7 +1569,7 @@ impl AssetManager {
         session.timeline.start(
             Some(3600.0),
             Some(30.0),
-            Duration::from_secs(180),
+            Duration::from_mins(3),
             session.current,
         );
         for index in 0..ready {
@@ -3533,7 +3533,7 @@ mod tests {
         let shown = assets.animations.peek(&key).expect("preview").texture_frame;
         let animation = assets.animations.peek_mut(&key).expect("preview");
         let long_ago = Instant::now()
-            .checked_sub(Duration::from_secs(60))
+            .checked_sub(Duration::from_mins(1))
             .expect("past");
         animation.started_at = long_ago + Duration::from_millis(5);
         animation.last_used = long_ago;

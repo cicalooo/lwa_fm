@@ -2119,8 +2119,7 @@ mod tests {
         assert_eq!((frame.width, frame.height), (4, 4));
         assert!(frame.rgba[0] > 200, "the chosen, white frame");
         assert!(
-            cached_chosen_poster(&source, 4, Duration::from_millis(9_000), &missing, &cancel)
-                .is_none()
+            cached_chosen_poster(&source, 4, Duration::from_secs(9), &missing, &cancel).is_none()
         );
         // A smaller request reuses the remembered frame.
         assert!(
@@ -2196,6 +2195,7 @@ mod tests {
                 .count(),
             1
         );
+        drop(state);
     }
     #[test]
     fn refinement_yields_to_visible_posters_and_queue_wait_preserves_budget() {
@@ -2341,7 +2341,7 @@ mod tests {
         let times = sample_times(600.0);
         assert_eq!(times.len(), 12);
         assert_eq!(times[0], Duration::from_secs(30));
-        assert_eq!(times[11], Duration::from_secs(540));
+        assert_eq!(times[11], Duration::from_mins(9));
         assert!(
             sample_times(0.5)
                 .iter()

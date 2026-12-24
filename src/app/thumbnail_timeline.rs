@@ -342,7 +342,7 @@ mod tests {
         timeline.start(
             Some(HOUR),
             None,
-            Duration::from_secs(180),
+            Duration::from_mins(3),
             Some(Duration::from_millis(61_234)),
         );
         let order = drain(&mut timeline);

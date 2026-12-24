@@ -581,7 +581,7 @@ impl PluginHost {
         }
         if plugin
             .last_toast
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+            .is_none_or(|at| at.elapsed() >= Duration::from_mins(1))
         {
             plugin.last_toast = Some(Instant::now());
             let name = plugin.code.manifest.name.clone();

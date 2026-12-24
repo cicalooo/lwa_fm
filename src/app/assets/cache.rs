@@ -144,7 +144,7 @@ pub(super) fn maintain(root: &Path, max_bytes: u64, target_bytes: u64) {
         {
             if modified
                 .elapsed()
-                .is_ok_and(|age| age > Duration::from_secs(3600))
+                .is_ok_and(|age| age > Duration::from_hours(1))
             {
                 let _ = fs::remove_file(path);
             }
