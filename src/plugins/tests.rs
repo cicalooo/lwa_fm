@@ -55,7 +55,7 @@ fn video_args_default_mp4() {
     let args = ffmpeg_args("{ format = 'mp4' }").join(" ");
     assert_eq!(
         args,
-        "-i /v/in.mov -c:v libx264 -crf 23 -preset medium -pix_fmt yuv420p -c:a aac -b:a 192k -movflags +faststart /v/out.ext"
+        "-i /v/in.mov -c:v libx264 -crf 23 -preset medium -pix_fmt yuv420p -vf crop=trunc(iw/2)*2:trunc(ih/2)*2 -c:a aac -b:a 192k -movflags +faststart /v/out.ext"
     );
 }
 
@@ -80,6 +80,15 @@ fn video_args_other_formats() {
     let webm = ffmpeg_args("{ format = 'webm', quality = 'fast' }").join(" ");
     assert!(webm.contains("-c:v libvpx-vp9 -b:v 0 -crf 38"), "{webm}");
     assert!(webm.contains("-c:a libopus"), "{webm}");
+    assert!(webm.contains("-vf format=yuv420p|yuv420p10le "), "{webm}");
+    let av1 = ffmpeg_args("{ format = 'av1', scale = '720' }").join(" ");
+    assert!(
+        av1.contains(
+            "-c:v libsvtav1 -crf 32 -preset 8 -vf scale=-2:720,format=yuv420p|yuv420p10le"
+        ),
+        "{av1}"
+    );
+    assert!(av1.contains("-c:a libopus -b:a 128k"), "{av1}");
     let gif = ffmpeg_args("{ format = 'gif', scale = '480' }").join(" ");
     assert!(
         gif.contains("palettegen") && gif.contains("scale=-2:480") && gif.contains("-an"),
@@ -116,6 +125,7 @@ fn video_args_target_size() {
             "-c:v libx264 -b:v 900000 -maxrate 1800000 -bufsize 1800000 -preset medium",
         ),
         ("'webm'", "-c:v libvpx-vp9 -b:v 900000 -row-mt 1"),
+        ("'av1'", "-c:v libsvtav1 -b:v 900000 -preset 8"),
     ] {
         let args = ffmpeg_args(&format!("{{ format = {format}, {rates} }}")).join(" ");
         assert!(args.contains(expected), "{args}");
@@ -495,6 +505,95 @@ fn real_ffmpeg_converts_mov_to_mp4() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn both_video_actions_take_the_same_files() {
+    let code = bundled("io.github.leinnan.video-convert");
+    let [to_mp4, convert] = code.manifest.actions.as_slice() else {
+        panic!("two actions");
+    };
+    assert_eq!(to_mp4.targets.ext, convert.targets.ext);
+    assert!(to_mp4.targets.ext.iter().any(|ext| ext == "mp4"));
+}
+
+/// All kinds of videos become MP4 in one click, and the awkward one (an odd
+/// size and 5.1 sound as on DVDs) every other format too. Needs `FFmpeg`
+/// installed; run with `--ignored`.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn real_ffmpeg_converts_any_video() {
+    let (ffmpeg, _) = crate::app::assets::ffmpeg_tool_paths();
+    let dir = temp_dir("video_any");
+    let code = bundled("io.github.leinnan.video-convert");
+    let vm = vm(&code, Some(JobLink::new(1)));
+    let odd = "format=yuv444p,crop=321:241:0:0:exact=1";
+    let dvd_sound = "aformat=channel_layouts=5.1(side)";
+    for (name, video, audio, codecs) in [
+        ("odd.mkv", odd, dvd_sound, "libx264 ac3"),
+        ("web.webm", "null", "anull", "libvpx-vp9 libopus"),
+        ("phone.mp4", "null", "anull", "libx265 aac"),
+        ("dvd.vob", "null", dvd_sound, "mpeg2video ac3"),
+        ("camera.mxf", "null", "anull", "mpeg2video pcm_s16le"),
+    ] {
+        let source = dir.join(name);
+        let (video_codec, audio_codec) = codecs.split_once(' ').expect("two codecs");
+        let made = Command::new(&ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc=size=640x480:rate=25")
+            .args(["-f", "lavfi", "-i", "sine=sample_rate=48000", "-t", "1"])
+            .args(["-vf", video, "-af", audio])
+            .args(["-c:v", video_codec, "-c:a", audio_codec])
+            .arg(&source)
+            .status()
+            .expect("ffmpeg runs");
+        assert!(made.success(), "{name}");
+        let context = CallContext {
+            dir: Some(dir.clone()),
+            targets: vec![target(&source)],
+            ..Default::default()
+        };
+        let ctx = vm.context(&context).expect("ctx");
+        let item: Table = ctx
+            .get::<Table>("targets")
+            .and_then(|targets| targets.get(1))
+            .expect("item");
+        let to_mp4 = vm
+            .handler(&["actions", "to_mp4", "run_item"])
+            .expect("run_item");
+        let result: Value = vm
+            .call(&to_mp4, (ctx.clone(), item.clone()), None)
+            .expect("runs");
+        assert!(result.is_nil(), "{name}: {result:?}");
+        // An MP4 keeps its name, so the new one gets another.
+        let output = dir.join(match name {
+            "phone.mp4" => "phone (2).mp4".to_owned(),
+            _ => source.with_extension("mp4").display().to_string(),
+        });
+        assert!(output.is_file(), "{name}");
+        if name != "odd.mkv" {
+            continue;
+        }
+        let form: super::form::Form = mlua::LuaSerdeExt::from_value(
+            &vm.lua,
+            call(&vm, &["actions", "convert", "form"], &context),
+        )
+        .expect("valid form");
+        let convert = vm
+            .handler(&["actions", "convert", "run_item"])
+            .expect("run_item");
+        for format in ["mp4", "webm", "av1"] {
+            let mut values = form.initial_values(None);
+            values.insert("format".into(), format.into());
+            values.insert("encoder".into(), "cpu".into());
+            let values: Value = mlua::LuaSerdeExt::to_value(&vm.lua, &values).expect("values");
+            let result: Value = vm
+                .call(&convert, (ctx.clone(), item.clone(), values), None)
+                .expect("runs");
+            assert!(result.is_nil(), "{name} to {format}: {result:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Target sizes are kept to, and what NVENC can't encode falls back to the
 /// CPU. Needs `FFmpeg` installed; run with `--ignored`.
 #[test]
@@ -553,13 +652,21 @@ fn real_ffmpeg_keeps_to_a_target_size() {
                 "run_item",
                 (ctx.clone(), Value::Table(item.clone()), values),
             );
-            assert_eq!(refused.is_nil(), failed.is_nil(), "{refused:?} {failed:?}");
-            failed.is_nil()
+            let error = failed
+                .as_table()
+                .map(|table| table.get::<String>("error").expect("error"));
+            assert_eq!(refused.is_nil(), error.is_none(), "{refused:?} {error:?}");
+            error.is_none()
         };
-        for (format, encoder) in [("mp4", "nvenc"), ("mkv", "cpu"), ("webm", "cpu")] {
+        for (format, ext, encoder) in [
+            ("mp4", "mp4", "nvenc"),
+            ("mkv", "mkv", "cpu"),
+            ("webm", "webm", "cpu"),
+            ("av1", "webm", "cpu"),
+        ] {
             for size in [0.2, 1.0] {
                 assert!(convert(size, format, encoder), "{name} {format} {size}");
-                let made = std::fs::metadata(dir.join(format!("{name}.{format}")))
+                let made = std::fs::metadata(dir.join(format!("{name}.{ext}")))
                     .expect("converted")
                     .len();
                 let limit = (size * 1024.0 * 1024.0) as u64;

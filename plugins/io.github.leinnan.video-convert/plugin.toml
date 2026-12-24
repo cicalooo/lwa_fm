@@ -3,7 +3,7 @@ id = "io.github.leinnan.video-convert"
 name = "Video Converter"
 version = "1.0.0"
 author = "DirFleet"
-description = "Converts videos with FFmpeg: MOV and AVI to MP4 in one click, or any format, quality and fragment."
+description = "Converts videos with FFmpeg: any video to MP4 in one click, or any format, quality and fragment."
 permissions = ["fs.read", "ffmpeg"]
 # Conversions are heavy: one at a time.
 max_jobs = 1
@@ -14,7 +14,7 @@ id = "to_mp4"
 title = "Convert to MP4"
 icon = "film"
 context_menu = "entry"
-targets = { kind = "files", ext = ["mov", "avi"] }
+targets = { kind = "files", ext = ["mov", "avi", "mp4", "m4v", "mkv", "webm", "wmv", "asf", "flv", "f4v", "ogv", "mpg", "mpeg", "m2v", "vob", "mxf", "3gp", "ts", "mts", "m2ts"] }
 mode = "job"
 per_item = true
 
@@ -25,11 +25,11 @@ title = "Convert video…"
 icon = "settings-2"
 shortcut = "Ctrl+Alt+M"
 context_menu = "entry"
-targets = { kind = "files", ext = ["mov", "avi", "mp4", "m4v", "mkv", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "ts", "mts", "m2ts"] }
+targets = { kind = "files", ext = ["mov", "avi", "mp4", "m4v", "mkv", "webm", "wmv", "asf", "flv", "f4v", "ogv", "mpg", "mpeg", "m2v", "vob", "mxf", "3gp", "ts", "mts", "m2ts"] }
 form = "dynamic"
 mode = "job"
 per_item = true
 
 [inspector]
 title = "Media"
-targets = { kind = "files", max = 1, ext = ["mov", "avi", "mp4", "m4v", "mkv", "webm", "wmv", "flv", "mpg", "mpeg", "3gp", "ts", "mts", "m2ts", "mp3", "wav", "flac", "m4a", "ogg", "opus"] }
+targets = { kind = "files", max = 1, ext = ["mov", "avi", "mp4", "m4v", "mkv", "webm", "wmv", "asf", "flv", "f4v", "ogv", "mpg", "mpeg", "m2v", "vob", "mxf", "3gp", "ts", "mts", "m2ts", "mp3", "wav", "flac", "m4a", "ogg", "opus"] }

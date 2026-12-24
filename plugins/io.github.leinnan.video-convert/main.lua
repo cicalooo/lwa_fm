@@ -115,7 +115,7 @@ local function convert(ctx, item, o, exists, select)
         -- x264 gets lower than NVENC can.
         o.nvenc, o.video_rate = false, first_rate
       else
-        o.video_rate = math.floor(o.video_rate * limit / made.size * 0.97)
+        o.video_rate = math.floor(o.video_rate * limit / made.size * 0.92)
       end
     elseif o.nvenc then
       -- FFmpeg lists NVENC without an NVIDIA GPU too, and it doesn't take
