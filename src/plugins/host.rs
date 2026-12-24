@@ -1692,8 +1692,17 @@ fn job_summary(
     if !job.per_item {
         return failures.first().map_or_else(
             || format!("{}: done", job.title),
-            |error| format!("{} failed: {error}", job.title),
+            |error| format!("{} failed: {}", job.title, shortened(error)),
         );
+    }
+    // Counting to one says less than what went wrong.
+    if let (0, 0, [failure]) = (done, skipped, failures) {
+        let error = job
+            .title
+            .split_once(": ")
+            .and_then(|(_, item)| failure.strip_prefix(item)?.strip_prefix(": "))
+            .unwrap_or(failure);
+        return format!("{} failed: {}", job.title, shortened(error));
     }
     let mut parts = vec![format!("{done} done")];
     if skipped > 0 {
@@ -1703,6 +1712,16 @@ fn job_summary(
         parts.push(format!("{} failed", failures.len()));
     }
     format!("{}: {}", job.title, parts.join(", "))
+}
+
+/// An error short enough for a message. Programs can go on for pages, which
+/// the log has.
+fn shortened(error: &str) -> String {
+    const MOST: usize = 300;
+    error.char_indices().nth(MOST).map_or_else(
+        || error.to_owned(),
+        |(end, _)| format!("{}…", &error[..end]),
+    )
 }
 
 /// The selected items as plugin targets.
@@ -1741,6 +1760,16 @@ mod tests {
             "Convert: 3 done, 1 skipped, 1 failed"
         );
         assert_eq!(job_summary(&job, 0, 0, &[], true), "Convert: cancelled");
+        let job = Job {
+            title: "Convert: x.mov".into(),
+            ..job
+        };
+        assert_eq!(
+            job_summary(&job, 0, 0, &["x.mov: no space left".into()], false),
+            "Convert: x.mov failed: no space left"
+        );
+        let long = job_summary(&job, 0, 0, &["é".repeat(5000)], false);
+        assert!(long.ends_with("é…") && long.chars().count() < 400);
     }
 
     #[test]
