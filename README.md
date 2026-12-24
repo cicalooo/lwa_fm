@@ -14,6 +14,20 @@ Installers are on the [Releases](https://github.com/Leinnan/lwa_fm/releases) pag
 - **macOS** (`.pkg`, Apple Silicon): the builds aren't notarized. After the first blocked attempt, choose "Open Anyway" in System Settings → Privacy & Security. Folder and Full Disk Access may have to be granted again after an update.
 - **Linux** (`.AppImage`, x86_64): run `chmod +x` on the file first. It needs GTK 3 installed on the system.
 
+## Working with files
+
+F1 lists every shortcut, and Ctrl+Shift+P finds every command and the folders you visit most. Some things worth knowing about (Ctrl is Cmd on macOS):
+
+- **Copying and moving.** Copies show their speed and the time left, can be paused, and don't hold up anything else: small jobs run next to a long copy. Closing the app while one runs asks whether to wait for it.
+- **Conflicts.** When items exist already, the dialog says which are the same, newer or older, and can replace just the older ones or just the ones that differ. Folders are merged.
+- **Pasting.** Ctrl+V also turns a copied picture or text into a file, and Ctrl+Shift+V pastes files as links.
+- **Renaming.** F2 renames in place and Tab goes on to the next item. With several items selected it renames them all at once, with regular expressions, numbers, dates and letter case.
+- **Selecting.** Ctrl+Shift+A selects what matches a search, such as `*.jpg size:>10mb`, and Ctrl+Alt+A everything of the same type.
+- **Two panes.** Ctrl+\ splits the view, F6 switches panes, and Shift+F5 and Shift+F6 copy and move the selection to the other one.
+- **New files.** Files in your Templates folder show up in the New menu on Linux.
+- **Checksums.** "SHA-256 checksum" copies it, or compares it when the clipboard holds one already.
+- **Archives.** "Extract here" and "Compress…" come as a [plugin](docs/plugins.md#bundled-plugins).
+
 ## Configuration
 
 There is no config file to edit by hand. Change settings in the app's Settings dialog, which has these pages: General, Appearance, Files & folders, Previews, Keyboard and Plugins. Each page except Keyboard and Plugins has a "Restore defaults" button.
