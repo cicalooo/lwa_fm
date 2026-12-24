@@ -65,6 +65,8 @@ pub enum ModalWindow {
     EditSavedSearch,
     BatchRename,
     ConfirmEject,
+    /// Closing would cut file operations short.
+    ConfirmQuit,
     /// A plugin action's form.
     PluginForm,
     /// A plugin action's options and results.
@@ -83,6 +85,7 @@ impl Display for ModalWindow {
             Self::ConfirmDrop => write!(f, "Move or copy"),
             Self::Conflict => write!(f, "Replace or skip"),
             Self::ConfirmEject => write!(f, "Eject drive"),
+            Self::ConfirmQuit => write!(f, "Quit"),
             Self::PluginForm => write!(f, "Plugin"),
             Self::PluginResults => write!(f, "Plugin results"),
             Self::ChooseFolder => write!(f, "Choose folder"),
@@ -219,6 +222,11 @@ pub enum ActionToPerform {
     BeginRename(PathBuf),
     /// Paste the clipboard's files into a folder.
     PasteInto(PathBuf),
+    /// Make a copy of a template in a folder, and name it.
+    NewFromTemplate {
+        template: PathBuf,
+        parent: PathBuf,
+    },
     /// Ask for a destination folder, then copy or move the items there.
     ChooseTransferTarget {
         srcs: Vec<PathBuf>,
@@ -325,6 +333,7 @@ impl From<&ActionToPerform> for Cow<'static, str> {
             }
             ActionToPerform::BeginRename(_) => Cow::Borrowed("Rename"),
             ActionToPerform::PasteInto(_) => Cow::Borrowed("Paste into folder"),
+            ActionToPerform::NewFromTemplate { .. } => Cow::Borrowed("New from template"),
             ActionToPerform::RunSavedSearch { .. } => Cow::Borrowed("Run saved search"),
             ActionToPerform::EditSavedSearch(_) => Cow::Borrowed("Edit saved search"),
             ActionToPerform::DuplicateSavedSearch(_) => Cow::Borrowed("Duplicate saved search"),

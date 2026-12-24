@@ -543,13 +543,18 @@ impl App {
                     let Some(tab) = self.tabs.get_current_tab() else {
                         return;
                     };
-                    let folder = tab.current_path.single_path();
+                    // Where it really is, so a link shows the drive it leads to.
+                    let folder = tab
+                        .current_path
+                        .single_path()
+                        .map(|shown| tab.real_folder().map_or(shown, Path::to_path_buf));
                     let count = tab.visible_entries.len();
                     let total = tab.total_entry_count();
+                    let noun = if total == 1 { "item" } else { "items" };
                     ui.weak(if count == total {
-                        format!("{count} items")
+                        format!("{count} {noun}")
                     } else {
-                        format!("{count} of {total} items")
+                        format!("{count} of {total} {noun}")
                     });
                     let selected = tab.selection.len();
                     if selected > 0 {
@@ -557,7 +562,10 @@ impl App {
                             .selection
                             .rows()
                             .filter_map(|row| tab.visible_entries.get(row))
-                            .map(|&index| tab.listing.meta(index as usize).size)
+                            .map(|&index| tab.listing.meta(index as usize))
+                            // A folder's own size says nothing about what is in it.
+                            .filter(|meta| meta.entry_type == crate::data::files::EntryType::File)
+                            .map(|meta| meta.size)
                             .sum();
                         let text = if bytes > 0 {
                             format!(
@@ -579,7 +587,8 @@ impl App {
                         ui.spinner();
                         ui.weak(tab.load.progress().unwrap_or("Loading…"));
                     }
-                    self.file_ops_status(ui);
+                    self.file_ops.status(ui);
+                    self.quit_status(ui);
                     if let Some(panel) = crate::plugins::ui::jobs_status(ui, &mut self.plugins) {
                         self.plugins.show_panel(&panel);
                         self.display_modal = Some(super::commands::ModalWindow::PluginResults);

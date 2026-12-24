@@ -108,17 +108,20 @@ impl From<ActionToPerform> for ValidAction {
 /// Every app command from the keymap, with its shortcut, for the palette.
 pub fn app_commands(ctx: &egui::Context) -> Vec<ValidAction> {
     let mut commands: Vec<ValidAction> = Vec::new();
-    for binding in crate::app::keymap::BINDINGS {
+    let bound = crate::app::keymap::BINDINGS
+        .iter()
+        .map(|binding| binding.command);
+    for command in bound.chain(crate::app::keymap::WITHOUT_SHORTCUT) {
         if commands
             .iter()
-            .any(|c| matches!(c.action, ActionToPerform::RunCommand(cmd) if cmd == binding.command))
+            .any(|c| matches!(c.action, ActionToPerform::RunCommand(cmd) if cmd == command))
         {
             continue;
         }
         commands.push(ValidAction {
-            action: ActionToPerform::RunCommand(binding.command),
-            name: Cow::Borrowed(binding.command.label()),
-            shortcut: crate::app::keymap::shortcut_text(ctx, binding.command),
+            action: ActionToPerform::RunCommand(command),
+            name: Cow::Borrowed(command.label()),
+            shortcut: crate::app::keymap::shortcut_text(ctx, command),
         });
     }
     commands

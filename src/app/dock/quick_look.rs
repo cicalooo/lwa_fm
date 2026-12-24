@@ -87,7 +87,7 @@ impl MyTabViewer<'_> {
                             }
                         }
                         ui.add_space(8.0);
-                        ui.weak("↑ ↓ ← → next item · Space or Esc close · Enter open");
+                        ui.weak("Arrow keys: next item · Space or Esc: close · Enter: open");
                     });
             });
         if close {

@@ -74,6 +74,8 @@ fn main() -> anyhow::Result<()> {
     let settings_file = paths::session_settings_file();
     let mut native_options = eframe::NativeOptions {
         persistence_path: settings_file.clone(),
+        // See `app::keymap::text_clipboard_keys`.
+        clipboard_shortcuts: false,
         viewport: egui::ViewportBuilder::default()
             .with_app_id(consts::APP_ID)
             .with_inner_size([1100.0, 720.0])

@@ -14,6 +14,7 @@ pub enum Command {
     Back,
     Forward,
     Up,
+    Home,
     Refresh,
     FocusSearch,
     FocusAddress,
@@ -36,13 +37,17 @@ pub enum Command {
     DeletePermanently,
     Rename,
     NewFolder,
+    NewTextFile,
     Duplicate,
     Undo,
     Redo,
     Cut,
     Copy,
     Paste,
+    PasteLink,
     CopyAsPath,
+    /// Works out the SHA-256 of the selected files.
+    Checksum,
     SaveSearch,
     /// Toggles "match case" in the open search.
     MatchCase,
@@ -59,6 +64,7 @@ impl Command {
             Self::Back => "Back",
             Self::Forward => "Forward",
             Self::Up => "Up to parent folder",
+            Self::Home => "Home folder",
             Self::Refresh => "Refresh",
             Self::FocusSearch => "Search",
             Self::FocusAddress => "Edit path",
@@ -81,13 +87,16 @@ impl Command {
             Self::DeletePermanently => "Delete permanently",
             Self::Rename => "Rename",
             Self::NewFolder => "New folder",
+            Self::NewTextFile => "New text document",
             Self::Duplicate => "Duplicate",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::Cut => "Cut",
             Self::Copy => "Copy",
             Self::Paste => "Paste",
+            Self::PasteLink => "Paste as link",
             Self::CopyAsPath => "Copy as path",
+            Self::Checksum => "SHA-256 checksum",
             Self::SaveSearch => "Save search",
             Self::MatchCase => "Match case",
             Self::SelectTab(9) => "Go to the last tab",
@@ -116,6 +125,7 @@ pub const BINDINGS: &[Binding<Command>] = &[
     bind(NONE, Key::Backspace, Command::Back, false),
     bind(ALT, Key::ArrowRight, Command::Forward, false),
     bind(ALT, Key::ArrowUp, Command::Up, false),
+    bind(ALT, Key::Home, Command::Home, false),
     bind(NONE, Key::F5, Command::Refresh, true),
     bind(CMD, Key::R, Command::Refresh, false),
     bind(CMD, Key::F, Command::FocusSearch, true),
@@ -149,6 +159,7 @@ pub const BINDINGS: &[Binding<Command>] = &[
     ),
     bind(NONE, Key::F2, Command::Rename, false),
     bind(CMD_SHIFT, Key::N, Command::NewFolder, false),
+    bind(CMD_ALT, Key::N, Command::NewTextFile, false),
     bind(CMD, Key::D, Command::Duplicate, false),
     bind(CMD, Key::Z, Command::Undo, false),
     bind(CMD, Key::Y, Command::Redo, false),
@@ -157,6 +168,7 @@ pub const BINDINGS: &[Binding<Command>] = &[
     bind(CMD_SHIFT, Key::C, Command::CopyAsPath, false),
     bind(CMD, Key::C, Command::Copy, false),
     bind(CMD, Key::V, Command::Paste, false),
+    bind(CMD_SHIFT, Key::V, Command::PasteLink, false),
     bind(CMD, Key::S, Command::SaveSearch, true),
     bind(ALT, Key::C, Command::MatchCase, true),
     bind(CMD, Key::Num1, Command::SelectTab(1), true),
@@ -173,6 +185,9 @@ pub const BINDINGS: &[Binding<Command>] = &[
     #[cfg(feature = "profiling")]
     bind(CMD_ALT, Key::F12, Command::Profiler, true),
 ];
+
+/// Commands only menus and the command palette offer.
+pub const WITHOUT_SHORTCUT: [Command; 1] = [Command::Checksum];
 
 /// Keys handled by the file view itself, listed in the shortcut overlay.
 pub const VIEW_KEYS: &[(&str, &str)] = &[
@@ -200,6 +215,7 @@ static KEYMAP: LazyLock<Keymap<Command>> = LazyLock::new(|| Keymap::new(BINDINGS
 /// their key events. Modifiers must match exactly, so Ctrl+Shift+Tab never
 /// also triggers Ctrl+Tab.
 pub fn pressed(ctx: &Context) -> Vec<Command> {
+    ctx.input_mut(|input| input.events.retain(|event| !repeats_too_fast(event)));
     let mut commands = KEYMAP.pressed(ctx);
     ctx.input(|input| {
         if input.pointer.button_pressed(PointerButton::Extra1) {
@@ -210,6 +226,87 @@ pub fn pressed(ctx: &Context) -> Vec<Command> {
         }
     });
     commands
+}
+
+/// Whether the event is a held Ctrl shortcut firing again. Holding Ctrl+V a
+/// moment too long would paste dozens of copies, and Ctrl+W close every tab.
+/// Going through tabs or undo steps is what holding a key is for.
+const fn repeats_too_fast(event: &egui::Event) -> bool {
+    matches!(
+        event,
+        egui::Event::Key {
+            key,
+            repeat: true,
+            modifiers: Modifiers { command: true, .. },
+            ..
+        } if matches!(
+            key,
+            Key::D | Key::K | Key::N | Key::T | Key::V | Key::W | Key::X | Key::Backslash
+        )
+    )
+}
+
+/// What a key press does in a text field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextAction {
+    Cut,
+    Copy,
+    Paste,
+}
+
+const fn text_action(key: Key, modifiers: Modifiers) -> Option<TextAction> {
+    let command = modifiers.command && !modifiers.shift && !modifiers.alt;
+    let shift = modifiers.shift && !modifiers.command && !modifiers.alt;
+    match key {
+        Key::Cut => Some(TextAction::Cut),
+        Key::Copy => Some(TextAction::Copy),
+        Key::Paste => Some(TextAction::Paste),
+        Key::X if command => Some(TextAction::Cut),
+        Key::C | Key::Insert if command => Some(TextAction::Copy),
+        Key::V if command => Some(TextAction::Paste),
+        Key::Delete if cfg!(windows) && shift => Some(TextAction::Cut),
+        Key::Insert if shift => Some(TextAction::Paste),
+        _ => None,
+    }
+}
+
+/// Turns Ctrl+X, Ctrl+C and Ctrl+V into the events text fields know. The app
+/// asks for the keys themselves (`clipboard_shortcuts` in `main.rs`), because
+/// egui sends nothing at all for Ctrl+V when the clipboard has neither text
+/// nor a picture on it, which is the case for files copied in most other apps.
+pub fn text_clipboard_keys(ctx: &Context, dialog_open: bool) {
+    if !dialog_open && !ctx.text_edit_focused() {
+        return;
+    }
+    let mut paste = false;
+    ctx.input_mut(|input| {
+        input.events.retain_mut(|event| {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            match text_action(*key, *modifiers) {
+                Some(TextAction::Cut) => *event = egui::Event::Cut,
+                Some(TextAction::Copy) => *event = egui::Event::Copy,
+                Some(TextAction::Paste) => {
+                    paste = true;
+                    return false;
+                }
+                None => {}
+            }
+            true
+        });
+    });
+    if paste {
+        // The text comes as an event of the next frame.
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        ctx.request_repaint();
+    }
 }
 
 /// The first shortcut bound to `command`, formatted for this platform.
@@ -367,6 +464,70 @@ mod tests {
                 vec![Command::DeletePermanently]
             );
         }
+    }
+
+    fn key(key: Key, modifiers: Modifiers, repeat: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn text_fields_get_clipboard_events_and_ask_for_the_text() {
+        let ctx = egui::Context::default();
+        let input = RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::COMMAND),
+                key(Key::C, Modifiers::COMMAND, false),
+                key(Key::V, Modifiers::COMMAND, false),
+            ],
+            ..Default::default()
+        };
+        let mut events = Vec::new();
+        let mut output = ctx.run_ui(input, |ui| {
+            super::text_clipboard_keys(ui.ctx(), true);
+            events = ui.input(|i| i.events.clone());
+        });
+        output.textures_delta.clear();
+        assert!(events.contains(&Event::Copy), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Key { .. }))
+        );
+        assert!(output.viewport_output.values().any(|viewport| {
+            viewport
+                .commands
+                .contains(&egui::ViewportCommand::RequestPaste)
+        }));
+    }
+
+    #[test]
+    fn holding_ctrl_v_pastes_once() {
+        assert!(super::repeats_too_fast(&key(
+            Key::V,
+            Modifiers::COMMAND,
+            true
+        )));
+        assert!(!super::repeats_too_fast(&key(
+            Key::V,
+            Modifiers::COMMAND,
+            false
+        )));
+        assert!(!super::repeats_too_fast(&key(
+            Key::Tab,
+            Modifiers::COMMAND,
+            true
+        )));
+        assert!(!super::repeats_too_fast(&key(
+            Key::V,
+            Modifiers::NONE,
+            true
+        )));
     }
 
     #[test]

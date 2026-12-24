@@ -21,11 +21,14 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+mod activity;
 pub mod assets;
+mod batch_rename;
 mod breadcrumbs;
 mod central_panel;
 pub mod command_palette;
 pub mod commands;
+mod conflicts;
 #[cfg(not(test))]
 pub mod database;
 pub mod dir_handling;
@@ -50,6 +53,7 @@ mod path_editor;
 #[cfg(test)]
 mod perf_tests;
 mod plugins_ui;
+mod rename;
 mod settings;
 mod side_panel;
 #[cfg(windows)]
@@ -62,6 +66,8 @@ mod trash_view;
 pub mod ui;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod workflow_tests;
 
 /// Dedicated thread pool for filesystem reads. Deep walks run their
 /// per-directory tasks here, so it scales with the machine (bounded, to keep
@@ -174,19 +180,19 @@ pub struct App {
     #[serde(skip)]
     file_ops: file_ops::FileOps,
     #[serde(skip)]
-    rename: Option<file_ops::RenameState>,
+    rename: Option<rename::RenameState>,
     #[serde(skip)]
     pending_delete: file_ops::PendingDelete,
     #[serde(skip)]
     pending_drop: Option<file_ops::PendingDrop>,
     #[serde(skip)]
-    pending_transfer: Option<file_ops::PendingTransfer>,
+    pending_transfer: Option<conflicts::PendingTransfer>,
     #[serde(skip)]
     choose_folder: Option<file_ops::ChooseFolder>,
     #[serde(skip)]
     saved_editor: Option<saved_searches::SavedSearchEditor>,
     #[serde(skip)]
-    batch_rename: Option<file_ops::BatchRename>,
+    batch_rename: Option<batch_rename::BatchRename>,
     #[serde(skip)]
     thumbnail_picker: Option<thumbnail_picker::ThumbnailPicker>,
     /// Lua plugins: their workers, jobs, form and bar contents.
@@ -195,6 +201,9 @@ pub struct App {
     /// Clipboard sequence number when items were cut, to notice replacement.
     #[serde(skip)]
     cut_sequence: u64,
+    /// Closing was asked for while files were still being worked on.
+    #[serde(skip)]
+    quit: Option<activity::Quit>,
     #[cfg(feature = "profiling")]
     #[serde(skip)]
     profiler_visible: bool,
@@ -233,6 +242,7 @@ impl App {
                 ModalWindow::EditSavedSearch => self.saved_search_editor_ui(ctx),
                 ModalWindow::BatchRename => self.batch_rename_ui(ctx),
                 ModalWindow::ConfirmEject => self.confirm_eject_ui(ctx),
+                ModalWindow::ConfirmQuit => self.confirm_quit_ui(ctx),
                 ModalWindow::PluginForm => {
                     if self.plugins.form_ui(ctx) {
                         // A form opened from a results dialog goes back to it.
@@ -648,6 +658,7 @@ impl Default for App {
             pending_drop: None,
             pending_transfer: None,
             cut_sequence: 0,
+            quit: None,
             choose_folder: None,
             saved_editor: None,
             batch_rename: None,
@@ -789,10 +800,20 @@ impl App {
                                 &serde_json::Value::Null,
                             );
                         }
+                        if matches!(path, CurrentPath::None) {
+                            // Nothing on the disk to show, as for a favorite
+                            // whose folder was deleted. Stay here.
+                            toast!(Error, "That folder can't be found");
+                            return;
+                        }
                         let Some(tab) = self.tabs.get_tab_by_id(tab_id) else {
                             return;
                         };
-                        if let CurrentPath::One(folder) = &path {
+                        if let CurrentPath::One(folder) = &path
+                            && !crate::fileops::exists(folder)
+                        {
+                            self.recent_folders.retain(|recent| recent != folder);
+                        } else if let CurrentPath::One(folder) = &path {
                             self.recent_folders.retain(|recent| recent != folder);
                             self.recent_folders.insert(0, folder.clone());
                             self.recent_folders.truncate(12);
@@ -1272,7 +1293,7 @@ impl App {
             ActionToPerform::FileOp(op) => {
                 self.submit_file_op(ctx, op, file_ops::AfterOp::Select);
             }
-            ActionToPerform::FileOpEvent(event) => self.handle_file_op_event(event),
+            ActionToPerform::FileOpEvent(event) => self.handle_file_op_event(ctx, event),
             ActionToPerform::Transfer { srcs, dst, moving } => {
                 self.transfer(ctx, srcs, dst, moving);
             }
@@ -1282,6 +1303,9 @@ impl App {
             ActionToPerform::DropToTrash(paths) => self.drop_to_trash(ctx, paths),
             ActionToPerform::BeginRename(path) => self.begin_rename(path),
             ActionToPerform::PasteInto(folder) => self.paste_into(ctx, folder),
+            ActionToPerform::NewFromTemplate { template, parent } => {
+                self.new_from_template(ctx, template, parent);
+            }
             ActionToPerform::RunSavedSearch { id, target } => {
                 self.run_saved_search(ctx, id, target);
             }
@@ -1321,10 +1345,13 @@ impl App {
                 }
                 Command::Rename
                 | Command::NewFolder
+                | Command::NewTextFile
                 | Command::Duplicate
                 | Command::Cut
                 | Command::Copy
                 | Command::Paste
+                | Command::PasteLink
+                | Command::Checksum
                 | Command::CopyAsPath => return,
                 _ => {}
             }
@@ -1346,6 +1373,11 @@ impl App {
                 };
                 if let Some(action) = action {
                     action.schedule();
+                }
+            }
+            Command::Home => {
+                if let Some(home) = breadcrumbs::home_dir() {
+                    TabAction::ChangePaths(PathBuf::from(home).into()).schedule_active_tab();
                 }
             }
             Command::Refresh => TabAction::RequestFilesRefresh.schedule_active_tab(),
@@ -1473,6 +1505,7 @@ impl App {
             Command::DeletePermanently => self.confirm_delete_selection(),
             Command::Rename => self.rename_selection(),
             Command::NewFolder => self.new_item(ctx, true),
+            Command::NewTextFile => self.new_item(ctx, false),
             Command::Duplicate => self.duplicate_selection(ctx),
             Command::Cut => self.copy_selection(crate::clipboard::Mode::Cut),
             Command::Copy => self.copy_selection(crate::clipboard::Mode::Copy),
@@ -1483,6 +1516,14 @@ impl App {
                     toast!(Info, "Open a single folder to paste into it.");
                 }
             }
+            Command::PasteLink => {
+                if let Some(folder) = self.current_folder() {
+                    self.paste_links(ctx, folder);
+                } else {
+                    toast!(Info, "Open a single folder to make links in it.");
+                }
+            }
+            Command::Checksum => self.checksum_selection(ctx),
             Command::CopyAsPath => {
                 let paths = self.selected_paths();
                 if !paths.is_empty() {
@@ -1585,6 +1626,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
         commands::in_window(id, || {
+            keymap::text_clipboard_keys(&ctx, self.display_modal.is_some());
             if self.display_modal.is_none() {
                 Self::handle_external_drop(&ctx, id, &open_windows);
             }
@@ -1709,9 +1751,12 @@ impl eframe::App for App {
         self.render_window(ui);
         // Closing the main window while others are open keeps the app
         // running: the main window takes over another window's tabs.
-        if ctx.input(|i| i.viewport().close_requested()) && self.tabs.adopt_into_main() {
+        if ctx.input(|i| i.viewport().close_requested())
+            && (self.tabs.adopt_into_main() || !self.may_quit())
+        {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        self.finish_quit(&ctx);
         #[cfg(windows)]
         self.chrome.sync(&ctx, frame);
 

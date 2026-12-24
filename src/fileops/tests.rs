@@ -1,8 +1,7 @@
-use super::worker::execute;
+use super::worker::{Control, execute};
 use super::{ConflictPolicy, FileOp, Origin, Outcome, Undo, UndoStack, copy_name, validate_name};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 /// A fresh directory under the system temp dir, removed on drop.
 struct Sandbox(PathBuf);
@@ -42,7 +41,7 @@ impl Drop for Sandbox {
 }
 
 fn run(op: FileOp) -> Outcome {
-    execute(1, op, Origin::User, &AtomicBool::new(false), &|_| {})
+    execute(1, op, Origin::User, &Control::default(), &|_| {})
 }
 
 fn read(path: &Path) -> String {
@@ -128,7 +127,7 @@ fn cancelling_stops_a_copy_and_removes_the_partial_file() {
     let big = sandbox.path("big.bin");
     fs::write(&big, vec![7_u8; 4 * 1024 * 1024]).expect("write");
     fs::create_dir(sandbox.path("dst")).expect("dst");
-    let cancel = AtomicBool::new(false);
+    let cancel = Control::default();
     let outcome = execute(
         1,
         FileOp::Copy {
@@ -140,7 +139,7 @@ fn cancelling_stops_a_copy_and_removes_the_partial_file() {
         &cancel,
         &|event| {
             if matches!(event, super::FileOpEvent::Progress { .. }) {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                cancel.cancel();
             }
         },
     );
@@ -176,7 +175,7 @@ fn move_rename_and_their_undo_round_trip() {
         2,
         FileOp::Undo(undo),
         Origin::Undo,
-        &AtomicBool::new(false),
+        &Control::default(),
         &|_| {},
     );
     assert!(file.exists());
@@ -239,9 +238,7 @@ fn new_folder_and_file_get_free_names() {
     });
     assert_eq!(first.created, vec![sandbox.path("New folder")]);
     assert_eq!(second.created, vec![sandbox.path("New folder (2)")]);
-    let file = run(FileOp::NewFile {
-        parent: sandbox.0.clone(),
-    });
+    let file = run(FileOp::new_text_document(sandbox.0.clone()));
     assert_eq!(file.created, vec![sandbox.path("New Text Document.txt")]);
 }
 
@@ -437,7 +434,7 @@ fn a_cancelled_replace_keeps_the_old_file_and_leaves_nothing_behind() {
     let src = sandbox.path("big.bin");
     fs::write(&src, vec![7_u8; 4 * 1024 * 1024]).expect("write");
     let old = sandbox.write("dst/big.bin", "old");
-    let cancel = AtomicBool::new(false);
+    let cancel = Control::default();
     let outcome = execute(
         1,
         FileOp::Copy {
@@ -449,7 +446,7 @@ fn a_cancelled_replace_keeps_the_old_file_and_leaves_nothing_behind() {
         &cancel,
         &|event| {
             if matches!(event, super::FileOpEvent::Progress { .. }) {
-                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                cancel.cancel();
             }
         },
     );
@@ -627,4 +624,407 @@ fn names_that_are_not_utf8_can_be_used_and_survive() {
     });
     assert!(outcome.succeeded(), "{:?}", outcome.errors);
     assert_eq!(read(&sandbox.path("dst/coffee.txt")), "data");
+}
+
+/// A second volume to move things to, where the system has one.
+#[cfg(target_os = "linux")]
+fn other_volume(name: &str) -> Option<Sandbox> {
+    let shared = Path::new("/dev/shm");
+    (shared.is_dir() && !super::volume::same(shared, &std::env::temp_dir().join("x")))
+        .then(|| Sandbox::new_in(shared, name))
+}
+
+fn set_modified(path: &Path, secs: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(time))
+        .expect("set the date");
+}
+
+#[cfg(target_os = "linux")]
+fn modified(path: &Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .expect("date")
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn moving_to_another_volume_shows_progress_and_keeps_dates() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(away) = other_volume("away") else {
+        return;
+    };
+    let sandbox = Sandbox::new("volumes");
+    let big = sandbox.path("tree/sub/big.bin");
+    fs::create_dir_all(sandbox.path("tree/sub")).expect("dirs");
+    fs::write(&big, vec![7_u8; 8 * 1024 * 1024]).expect("write");
+    set_modified(&big, 1_000_000_000);
+    fs::set_permissions(&big, fs::Permissions::from_mode(0o640)).expect("chmod");
+    for folder in ["tree/sub", "tree"] {
+        fs::File::open(sandbox.path(folder))
+            .and_then(|folder| folder.set_modified(std::time::UNIX_EPOCH))
+            .expect("set the date");
+    }
+
+    let progress = std::cell::RefCell::new(Vec::new());
+    let part_modes = std::cell::RefCell::new(Vec::new());
+    let outcome = execute(
+        1,
+        FileOp::Move {
+            srcs: vec![sandbox.path("tree")],
+            dst: away.0.clone(),
+            policy: ConflictPolicy::KeepBoth,
+        },
+        Origin::User,
+        &Control::default(),
+        &|event| {
+            if let super::FileOpEvent::Progress {
+                fraction, bytes, ..
+            } = event
+            {
+                progress.borrow_mut().push((fraction, bytes));
+                for entry in fs::read_dir(away.path("tree/sub")).into_iter().flatten() {
+                    let entry = entry.expect("entry");
+                    if entry.file_name().to_string_lossy().contains(".part") {
+                        let mode = entry.metadata().expect("part").permissions().mode();
+                        part_modes.borrow_mut().push(mode & 0o777);
+                    }
+                }
+            }
+        },
+    );
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    let progress = progress.into_inner();
+    let (first, bytes) = progress[0];
+    assert!(first < 0.5, "the bar starts at {first}");
+    assert_eq!(bytes.map(|(_, total)| total), Some(8 * 1024 * 1024));
+    assert!(
+        part_modes.into_inner().iter().all(|&mode| mode == 0o600),
+        "nobody else can read the file before it has its permissions"
+    );
+    assert!(!sandbox.path("tree").exists());
+    let moved = away.path("tree/sub/big.bin");
+    assert_eq!(modified(&moved), 1_000_000_000);
+    assert_eq!(
+        modified(&away.path("tree/sub")),
+        0,
+        "folders keep theirs too"
+    );
+    assert_eq!(modified(&away.path("tree")), 0);
+    let mode = fs::metadata(&moved).expect("moved").permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+
+    let outcome = run(FileOp::Undo(outcome.undo.expect("undo")));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert!(big.exists() && !moved.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_move_that_can_t_finish_keeps_the_original() {
+    let Some(away) = other_volume("half") else {
+        return;
+    };
+    let sandbox = Sandbox::new("half");
+    sandbox.write("tree/a.txt", "a");
+    sandbox.write("tree/z.txt", "z");
+    let made = std::process::Command::new("mkfifo")
+        .arg(sandbox.path("tree/m_pipe"))
+        .status();
+    assert!(made.expect("mkfifo").success());
+    let outcome = run(FileOp::Move {
+        srcs: vec![sandbox.path("tree")],
+        dst: away.0.clone(),
+        policy: ConflictPolicy::KeepBoth,
+    });
+    assert_eq!(outcome.errors.len(), 2, "{:?}", outcome.errors);
+    assert!(outcome.undo.is_none());
+    assert_eq!(all_contents(&sandbox.0), ["a", "z"], "nothing is lost");
+    // What could be copied was, past the item that couldn't.
+    assert_eq!(all_contents(&away.0), ["a", "z"]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_a_move_to_another_volume_leaves_no_half_there() {
+    let Some(away) = other_volume("cancel_move") else {
+        return;
+    };
+    let sandbox = Sandbox::new("cancel_move");
+    fs::create_dir(sandbox.path("tree")).expect("dir");
+    fs::write(sandbox.path("tree/big.bin"), vec![7_u8; 6 * 1024 * 1024]).expect("write");
+    let control = Control::default();
+    let outcome = execute(
+        1,
+        FileOp::Move {
+            srcs: vec![sandbox.path("tree")],
+            dst: away.0.clone(),
+            policy: ConflictPolicy::KeepBoth,
+        },
+        Origin::User,
+        &control,
+        &|event| {
+            if matches!(event, super::FileOpEvent::Progress { .. }) {
+                control.cancel();
+            }
+        },
+    );
+    assert!(outcome.cancelled);
+    assert!(sandbox.path("tree/big.bin").exists());
+    assert_eq!(fs::read_dir(&away.0).expect("away").count(), 0);
+}
+
+#[test]
+fn merging_a_moved_folder_moves_what_is_new_and_keeps_what_is_skipped() {
+    let sandbox = Sandbox::new("merge");
+    let same = sandbox.write("src/tree/same.txt", "same");
+    let newer = sandbox.write("src/tree/sub/newer.txt", "new");
+    sandbox.write("src/tree/sub/added.txt", "added");
+    let old_same = sandbox.write("dst/tree/same.txt", "same");
+    let old = sandbox.write("dst/tree/sub/newer.txt", "old text");
+    sandbox.write("dst/tree/own.txt", "own");
+    for (path, secs) in [
+        (&same, 1_000),
+        (&old_same, 1_001),
+        (&newer, 9_000),
+        (&old, 5_000),
+    ] {
+        set_modified(path, secs);
+    }
+    let outcome = run(FileOp::Move {
+        srcs: vec![sandbox.path("src/tree")],
+        dst: sandbox.path("dst"),
+        policy: ConflictPolicy::ReplaceChanged,
+    });
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert_eq!((outcome.replaced, outcome.skipped), (1, 1));
+    assert_eq!(
+        all_contents(&sandbox.path("dst")),
+        ["added", "new", "own", "same"]
+    );
+    // The skipped file wasn't moved, so it is still where it was.
+    assert_eq!(all_contents(&sandbox.path("src")), ["same"]);
+    assert!(!sandbox.path("src/tree/sub").exists());
+
+    let outcome = replace(vec![sandbox.path("src/tree")], sandbox.path("dst"), true);
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert!(!sandbox.path("src/tree").exists());
+}
+
+#[test]
+fn older_or_changed_files_can_be_replaced_alone() {
+    for (policy, expected) in [
+        (ConflictPolicy::ReplaceOlder, ["cut", "new", "old!"]),
+        (ConflictPolicy::ReplaceChanged, ["whole", "new", "back"]),
+    ] {
+        let sandbox = Sandbox::new("policy");
+        // (name, what is copied, its date, what is there, its date)
+        for (name, new, new_date, old, old_date) in [
+            ("a_cut_short", "whole", 5_000, "cut", 5_000),
+            ("b_newer", "new", 9_000, "was", 5_000),
+            ("c_older", "back", 1_000, "old!", 5_000),
+        ] {
+            set_modified(&sandbox.write(&format!("src/tree/{name}"), new), new_date);
+            set_modified(&sandbox.write(&format!("dst/tree/{name}"), old), old_date);
+        }
+        let outcome = run(FileOp::Copy {
+            srcs: vec![sandbox.path("src/tree")],
+            dst: sandbox.path("dst"),
+            policy,
+        });
+        assert!(outcome.succeeded(), "{:?}", outcome.errors);
+        let result = ["a_cut_short", "b_newer", "c_older"]
+            .map(|name| read(&sandbox.path("dst/tree").join(name)));
+        assert_eq!(result, expected, "{policy:?}");
+    }
+}
+
+/// Dolphin keeps tags, ratings and comments there.
+#[cfg(target_os = "linux")]
+#[test]
+fn copies_keep_extended_attributes() {
+    use rustix::fs::{XattrFlags, getxattr, setxattr};
+    let sandbox = Sandbox::new("tags");
+    let file = sandbox.write("tree/photo.jpg", "p");
+    for item in [&file, &sandbox.path("tree")] {
+        if setxattr(item, "user.xdg.tags", b"holiday", XattrFlags::empty()).is_err() {
+            return; // This disk can't hold any.
+        }
+    }
+    let outcome = run(FileOp::Duplicate(vec![sandbox.path("tree")]));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    for item in ["tree - Copy", "tree - Copy/photo.jpg"] {
+        let mut tags = [0; 16];
+        let length = getxattr(sandbox.path(item), "user.xdg.tags", &mut tags).expect("tags");
+        assert_eq!(&tags[..length], b"holiday", "{item}");
+    }
+}
+
+#[test]
+fn links_and_pasted_contents_become_new_items() {
+    let sandbox = Sandbox::new("contents");
+    let outcome = run(FileOp::NewFile {
+        parent: sandbox.0.clone(),
+        name: "Pasted text.txt".into(),
+        contents: super::Contents::Text("héllo".into()),
+    });
+    assert_eq!(read(&outcome.created[0]), "héllo");
+    let outcome = run(FileOp::NewFile {
+        parent: sandbox.0.clone(),
+        name: "Pasted image.png".into(),
+        contents: super::Contents::Image(image::RgbaImage::new(3, 2)),
+    });
+    assert_eq!(
+        image::image_dimensions(&outcome.created[0]).expect("a picture"),
+        (3, 2)
+    );
+
+    sandbox.write("models/a.bin", "a");
+    fs::create_dir(sandbox.path("links")).expect("dir");
+    fs::create_dir(sandbox.path("copy")).expect("dir");
+    let outcome = run(FileOp::Link {
+        srcs: vec![sandbox.path("models")],
+        dst: sandbox.path("links"),
+    });
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    let link = sandbox.path("links/models");
+    assert!(link.symlink_metadata().expect("link").is_symlink());
+    assert_eq!(read(&link.join("a.bin")), "a");
+
+    // Copies and deletes treat the link as a link, not as what is in it.
+    let outcome = run(FileOp::Copy {
+        srcs: vec![link.clone()],
+        dst: sandbox.0.join("copy"),
+        policy: ConflictPolicy::KeepBoth,
+    });
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    let copy = sandbox.path("copy/models");
+    assert!(copy.symlink_metadata().expect("copy").is_symlink());
+    let outcome = run(FileOp::Delete(vec![link.clone(), copy.clone()]));
+    assert!(outcome.succeeded(), "{:?}", outcome.errors);
+    assert!(!super::exists(&link) && !super::exists(&copy));
+    assert_eq!(read(&sandbox.path("models/a.bin")), "a");
+}
+
+mod scheduling {
+    use super::super::{ConflictPolicy, FileOp, FileOpEvent, Origin, Outcome, Worker};
+    use super::{Sandbox, read};
+    use std::fs;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    fn worker() -> (Worker, Receiver<FileOpEvent>) {
+        let (sender, events) = channel();
+        let sender = std::sync::Mutex::new(sender);
+        let worker = Worker::new(move |event| {
+            let _ = sender.lock().expect("sender").send(event);
+        });
+        (worker, events)
+    }
+
+    fn finished(events: &Receiver<FileOpEvent>) -> Outcome {
+        loop {
+            if let FileOpEvent::Finished(outcome) = events.recv_timeout(SOON).expect("an event") {
+                return outcome;
+            }
+        }
+    }
+
+    /// Starts a copy that stands still until it is resumed or cancelled.
+    fn paused_copy(worker: &Worker, events: &Receiver<FileOpEvent>, sandbox: &Sandbox) -> u64 {
+        let big = sandbox.path("big.bin");
+        // Sparse, so it takes no time to make, but copying it does.
+        let file = fs::File::create(&big).expect("create");
+        file.set_len(4 << 30).expect("size");
+        fs::create_dir_all(sandbox.path("dst")).expect("dst");
+        let id = worker.submit(
+            FileOp::Copy {
+                srcs: vec![big],
+                dst: sandbox.path("dst"),
+                policy: ConflictPolicy::KeepBoth,
+            },
+            Origin::User,
+        );
+        loop {
+            match events.recv_timeout(SOON).expect("progress") {
+                FileOpEvent::Progress { .. } => break,
+                FileOpEvent::Started { .. } => {}
+                FileOpEvent::Finished(outcome) => panic!("too fast: {outcome:?}"),
+            }
+        }
+        worker.set_paused(id, true);
+        id
+    }
+
+    #[test]
+    fn a_long_copy_only_holds_up_what_touches_its_items() {
+        let sandbox = Sandbox::new("lanes");
+        let note = sandbox.write("dst/note.txt", "n");
+        let (worker, events) = worker();
+        let copy = paused_copy(&worker, &events, &sandbox);
+
+        // Another item, even one in the folder copied to, is free.
+        let rename = worker.submit(
+            FileOp::Rename {
+                from: note,
+                to: sandbox.path("dst/renamed.txt"),
+            },
+            Origin::User,
+        );
+        let outcome = finished(&events);
+        assert_eq!(outcome.id, rename);
+        assert!(outcome.succeeded(), "{:?}", outcome.errors);
+        assert_eq!(read(&sandbox.path("dst/renamed.txt")), "n");
+
+        // Deleting what is being copied waits, and so does another copy.
+        let delete = worker.submit(FileOp::Delete(vec![sandbox.path("big.bin")]), Origin::User);
+        let second = worker.submit(
+            FileOp::Duplicate(vec![sandbox.path("dst/renamed.txt")]),
+            Origin::User,
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(sandbox.path("big.bin").exists());
+
+        // A waiting one can be called off at once.
+        worker.cancel(second);
+        let outcome = finished(&events);
+        assert_eq!(outcome.id, second);
+        assert!(outcome.cancelled);
+        assert_eq!(fs::read_dir(sandbox.path("dst")).expect("dst").count(), 2);
+
+        worker.cancel(copy);
+        assert_eq!(finished(&events).id, copy);
+        assert_eq!(finished(&events).id, delete);
+        assert!(!sandbox.path("big.bin").exists());
+        assert_eq!(fs::read_dir(sandbox.path("dst")).expect("dst").count(), 1);
+    }
+
+    #[test]
+    fn operations_on_one_item_keep_their_order() {
+        let sandbox = Sandbox::new("order");
+        sandbox.write("0.txt", "x");
+        let (worker, events) = worker();
+        for step in 0..50 {
+            worker.submit(
+                FileOp::Rename {
+                    from: sandbox.path(&format!("{step}.txt")),
+                    to: sandbox.path(&format!("{}.txt", step + 1)),
+                },
+                Origin::User,
+            );
+        }
+        for _ in 0..50 {
+            let outcome = finished(&events);
+            assert!(outcome.succeeded(), "{:?}", outcome.errors);
+        }
+        assert!(sandbox.path("50.txt").exists());
+    }
 }

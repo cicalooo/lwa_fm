@@ -17,6 +17,7 @@ use super::assets::{AssetManager, PreviewIntent};
 use super::commands::ActionToPerform;
 use crate::app::commands::TabAction;
 use crate::app::dir_handling::WatcherSpecsCache;
+use crate::app::file_ops::PendingSelect;
 use crate::app::history::History;
 use crate::app::top_bottom::TopDisplayPath;
 use crate::app::{DisplayType, Search};
@@ -371,7 +372,7 @@ pub struct TabData {
     /// What the selection referred to when last drawn; see [`SelectionSnapshot`].
     selection_snapshot: Option<SelectionSnapshot>,
     /// Items to select once a reload shows them, e.g. after "New folder".
-    pub(crate) pending_select: Option<crate::app::file_ops::PendingSelect>,
+    pub(crate) pending_select: Option<PendingSelect>,
     /// The search as last recorded for undo and history.
     pub(crate) search_committed: Option<Search>,
     /// When the search text last changed without being recorded yet.
@@ -548,8 +549,16 @@ impl TabData {
         }
     }
 
+    /// Brings the selection up to date with the listing, before it is drawn.
     fn reconcile_selection(&mut self) {
+        self.follow_selected_files();
+        // Last, or what was selected before would replace it again.
         self.apply_pending_select();
+    }
+
+    /// Keeps the same files selected after the view is re-sorted, filtered or
+    /// reloaded.
+    fn follow_selected_files(&mut self) {
         let Some(previous) = &self.selection_snapshot else {
             return;
         };
@@ -691,11 +700,7 @@ impl TabData {
         let place = self.history.place().cloned().unwrap_or_default();
         self.view.restore_scroll = Some(place.scroll_y);
         self.pending_select =
-            (!place.selected.is_empty()).then(|| crate::app::file_ops::PendingSelect {
-                paths: place.selected,
-                rename: false,
-                since: std::time::Instant::now(),
-            });
+            (!place.selected.is_empty()).then(|| PendingSelect::new(place.selected));
     }
 
     pub const fn can_go_back(&self) -> bool {
@@ -836,6 +841,27 @@ impl TabData {
 
     pub fn is_searching(&self) -> bool {
         self.search.as_ref().is_some_and(Search::has_query)
+    }
+
+    /// Where the folder shown really is, when it is reached through a link.
+    /// The items listed have paths below this one.
+    pub fn real_folder(&self) -> Option<&Path> {
+        self.current_path.single_path()?;
+        self.active_watch_specs
+            .first()
+            .map(|(folder, _)| folder.as_path())
+    }
+
+    /// The path of an item as the user got to it: below the folder that was
+    /// opened, even when that is a link, so that Up leads back.
+    pub fn opened_path(&self, entry: &EntryRef<'_>) -> PathBuf {
+        let path = entry.get_path();
+        match (self.current_path.single_path(), self.real_folder()) {
+            (Some(shown), Some(real)) => path
+                .strip_prefix(real)
+                .map_or_else(|_| path.clone(), |inside| shown.join(inside)),
+            _ => path,
+        }
     }
 
     /// Borrow the entry visible at `visible_row` (0-based in visible order).
@@ -1032,13 +1058,33 @@ impl MyTabViewer<'_> {
             message.weak(format!("The {} is empty", crate::fileops::trash_bin::LABEL));
             return;
         }
-        if Self::access_denied(ui, tab) {
-            message.weak("DirFleet doesn't have permission to open this folder");
-            #[cfg(target_os = "macos")]
-            if message.link("Open Privacy settings").clicked() {
-                crate::shell::open_full_disk_access_settings();
+        match Self::unreadable(ui, tab) {
+            Some(std::io::ErrorKind::PermissionDenied) => {
+                message.weak("DirFleet doesn't have permission to open this folder");
+                #[cfg(target_os = "macos")]
+                if message.link("Open Privacy settings").clicked() {
+                    crate::shell::open_full_disk_access_settings();
+                }
+                return;
             }
-            return;
+            Some(std::io::ErrorKind::NotFound) => {
+                message.weak("This folder isn't there any more");
+                let closest = tab.current_path.single_path().and_then(|path| {
+                    path.ancestors()
+                        .skip(1)
+                        .find(|folder| folder.is_dir())
+                        .map(Path::to_path_buf)
+                });
+                if let Some(folder) = closest
+                    && message
+                        .link(format!("Go to {}", folder.display()))
+                        .clicked()
+                {
+                    TabAction::ChangePaths(folder.into()).schedule_tab(tab.id);
+                }
+                return;
+            }
+            _ => {}
         }
         message.weak("This folder is empty");
         if !tab.show_hidden {
@@ -1049,17 +1095,14 @@ impl MyTabViewer<'_> {
         }
     }
 
-    /// Whether the folder came back empty because it can't be read. Asked
-    /// once per loaded listing, not every frame.
-    fn access_denied(ui: &Ui, tab: &TabData) -> bool {
-        let Some(path) = tab.current_path.single_path() else {
-            return false;
-        };
-        let id = Id::unique(("access_denied", tab.id, Arc::as_ptr(&tab.listing)));
+    /// Why the folder came back empty, when it can't be read. Asked once per
+    /// loaded listing, not every frame.
+    fn unreadable(ui: &Ui, tab: &TabData) -> Option<std::io::ErrorKind> {
+        let path = tab.current_path.single_path()?;
+        let id = Id::unique(("unreadable", tab.id, Arc::as_ptr(&tab.listing)));
         ui.data_mut(|data| {
             *data.get_temp_mut_or_insert_with(id, || {
-                std::fs::read_dir(&path)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+                std::fs::read_dir(&path).err().map(|error| error.kind())
             })
         })
     }

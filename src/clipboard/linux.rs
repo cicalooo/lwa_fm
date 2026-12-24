@@ -1,5 +1,5 @@
-//! Wayland/KDE file clipboard using `wl-copy` / `wl-paste` with an in-process
-//! fallback when Wayland or `wl-clipboard` is unavailable.
+//! Wayland/KDE file clipboard using `wl-copy` / `wl-paste`, and the X11
+//! clipboard when Wayland or `wl-clipboard` is unavailable.
 
 use super::Mode;
 use std::io::Write as _;
@@ -46,11 +46,41 @@ pub fn write_files(paths: &[PathBuf], mode: Mode) -> Result<(), String> {
             return Ok(());
         }
     }
-    if let Ok(mut clipboard) = arboard::Clipboard::new() {
-        // Best effort: other applications can at least paste the paths.
-        let _ = clipboard.set_text(uris.join("\r\n"));
-    }
+    // Best effort: without a display, pasting still works inside the app.
+    with_x11(|clipboard| clipboard.set().file_list(paths));
     Ok(())
+}
+
+/// Runs `f` on the X11 clipboard. X11 asks the app that copied something for
+/// it when it is pasted, so the connection stays open.
+fn with_x11<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>,
+) -> Option<Result<T, arboard::Error>> {
+    static CLIPBOARD: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+    let mut clipboard = CLIPBOARD.lock().unwrap_or_else(PoisonError::into_inner);
+    if clipboard.is_none() {
+        *clipboard = arboard::Clipboard::new().ok();
+    }
+    clipboard.as_mut().map(f)
+}
+
+/// What to paste, given the files copied here last and the ones the system's
+/// clipboard has now.
+fn x11_files(
+    ours: Option<(Vec<PathBuf>, Mode)>,
+    shown: Option<Result<Vec<PathBuf>, arboard::Error>>,
+) -> Option<(Vec<PathBuf>, Mode)> {
+    match shown {
+        // No display to ask.
+        None => ours,
+        // Something other than files was copied since.
+        Some(Err(_)) => None,
+        // Other apps' cut files are copied: the format that says which it is
+        // can't be read here, and a copy loses nothing.
+        Some(Ok(files)) => ours
+            .filter(|(paths, _)| *paths == files)
+            .or_else(|| (!files.is_empty()).then_some((files, Mode::Copy))),
+    }
 }
 
 /// Puts cut files on the clipboard in the forms GNOME and KDE apps look for.
@@ -111,7 +141,8 @@ pub fn read_files() -> Option<(Vec<PathBuf>, Mode)> {
         // Only what is on the clipboard now: `FILES` may be long replaced.
         return read_wayland_files();
     }
-    FILES.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    let ours = FILES.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    x11_files(ours, with_x11(|clipboard| clipboard.get().file_list()))
 }
 
 pub fn sequence_number() -> u64 {
@@ -206,6 +237,20 @@ mod tests {
         assert_eq!(read_files(), None);
         std::thread::sleep(std::time::Duration::from_millis(200));
         assert_ne!(sequence_number(), cut);
+    }
+
+    #[test]
+    fn x11_pastes_what_was_copied_last_whoever_copied_it() {
+        let files = |name: &str| vec![PathBuf::from(name)];
+        let ours = Some((files("/ours"), Mode::Cut));
+        let gone = || Some(Err(arboard::Error::ContentNotAvailable));
+        assert_eq!(x11_files(ours.clone(), Some(Ok(files("/ours")))), ours);
+        assert_eq!(
+            x11_files(ours.clone(), Some(Ok(files("/theirs")))),
+            Some((files("/theirs"), Mode::Copy))
+        );
+        assert_eq!(x11_files(ours.clone(), gone()), None);
+        assert_eq!(x11_files(ours.clone(), None), ours);
     }
 
     #[test]

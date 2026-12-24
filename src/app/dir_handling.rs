@@ -235,11 +235,9 @@ impl TabData {
                 && let Ok(rest) = old.strip_prefix(new)
                 && let Some(child) = rest.components().next()
             {
-                self.pending_select = Some(crate::app::file_ops::PendingSelect {
-                    paths: vec![new.join(child)],
-                    rename: false,
-                    since: std::time::Instant::now(),
-                });
+                self.pending_select = Some(crate::app::file_ops::PendingSelect::new(vec![
+                    new.join(child),
+                ]));
             }
         }
         self.history.visit(crate::app::history::HistoryEntry::new(

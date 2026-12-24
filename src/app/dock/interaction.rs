@@ -62,9 +62,9 @@ impl MyTabViewer<'_> {
                 }
             } else if response.double_clicked() {
                 // Ctrl+double-click opens a folder in a new tab.
-                Self::activate_entry(&entry, tab.id, mods.command);
+                Self::activate_entry(tab, &entry, mods.command);
             } else if response.middle_clicked() && !entry.is_file() {
-                Self::activate_entry(&entry, tab.id, true);
+                Self::activate_entry(tab, &entry, true);
             } else if response.clicked() {
                 clicked = Some((row_index, mods));
             } else if response.secondary_clicked() && !tab.selection.contains(row_index) {
@@ -363,7 +363,7 @@ impl MyTabViewer<'_> {
         let folders = entries.iter().filter(|entry| !entry.is_file()).count();
         let folders_in_new_tabs = new_tab || folders > 1;
         for entry in &entries {
-            Self::activate_entry(entry, tab.id, folders_in_new_tabs);
+            Self::activate_entry(tab, entry, folders_in_new_tabs);
         }
     }
 }

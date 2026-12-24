@@ -221,7 +221,11 @@ pub fn format_date(timestamp: TimestampSeconds) -> String {
     }
     chrono::DateTime::from_timestamp(i64::from(*timestamp), 0).map_or_else(
         || "Unavailable".into(),
-        |date| date.format("%Y-%m-%d %H:%M UTC").to_string(),
+        |date| {
+            date.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        },
     )
 }
 fn format_size(size: u64) -> String {

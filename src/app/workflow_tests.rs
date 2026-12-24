@@ -1,0 +1,249 @@
+//! Everyday work through the real app loop, on real folders: jumping to
+//! names, renaming in place, conflicts, links and panes.
+
+use super::ui_tests::{app_loop_harness, settle, wait};
+use super::*;
+use super::{commands::ModalWindow, dock::TabData, dock::Workspace};
+use egui::{Key, Modifiers};
+use egui_kittest::{Harness, kittest::Queryable as _};
+
+/// A folder of its own, and the app showing it.
+struct Session {
+    harness: Harness<'static, App>,
+    base: PathBuf,
+}
+
+impl Session {
+    /// Creates `items`, folders ending in `/`, and opens their folder.
+    fn new(name: &str, items: &[&str]) -> Self {
+        while COMMANDS_QUEUE.pop().is_some() {}
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .expect("temp dir")
+            .join(format!("dirfleet_workflow_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("creates");
+        for item in items {
+            let path = base.join(item);
+            if item.ends_with('/') {
+                std::fs::create_dir_all(&path).expect("creates");
+            } else {
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("creates");
+                std::fs::write(&path, item).expect("writes");
+            }
+        }
+        let mut tabs = Workspace::from_tabs(vec![TabData::from_path(&base)]);
+        tabs.focused = true;
+        let harness = app_loop_harness(App {
+            tabs,
+            ..Default::default()
+        });
+        let mut session = Self { harness, base };
+        session.loaded();
+        session
+    }
+
+    fn loaded(&mut self) {
+        wait(&mut self.harness, "the folder to load", |harness| {
+            harness.state().file_ops.running.is_empty()
+                && harness
+                    .state()
+                    .tabs
+                    .tabs()
+                    .all(|tab| !tab.load.is_loading())
+        });
+        settle(&mut self.harness);
+    }
+
+    fn tab(&mut self) -> &mut TabData {
+        self.harness
+            .state_mut()
+            .tabs
+            .get_current_tab()
+            .expect("tab")
+    }
+
+    fn names(&mut self) -> Vec<String> {
+        let tab = self.tab();
+        (0..tab.visible_entries.len())
+            .filter_map(|row| tab.entry_at(row).map(|entry| entry.file_name.to_owned()))
+            .collect()
+    }
+
+    fn selected(&mut self) -> Vec<String> {
+        let tab = self.tab();
+        tab.selection
+            .rows()
+            .filter_map(|row| tab.entry_at(row).map(|entry| entry.file_name.to_owned()))
+            .collect()
+    }
+
+    fn select(&mut self, names: &[&str]) {
+        let all = self.names();
+        let rows: Vec<usize> = names
+            .iter()
+            .map(|name| all.iter().position(|item| item == name).expect("listed"))
+            .collect();
+        self.tab().selection.select_only(rows[0]);
+        self.tab().selection.set_rows(rows);
+        settle(&mut self.harness);
+    }
+
+    /// Types like a keyboard does: a key press together with its text, in one
+    /// frame.
+    fn press(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        settle(&mut self.harness);
+    }
+
+    fn click(&mut self, label: &str) {
+        self.harness.get_by_label(label).click();
+        settle(&mut self.harness);
+    }
+
+    fn modal(&self) -> Option<ModalWindow> {
+        self.harness.state().display_modal.clone()
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.base.join(name)).expect("reads")
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        while COMMANDS_QUEUE.pop().is_some() {}
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_leads_back_to_where_it_is() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("links", &["here/", "far/away/deep/x.txt"]);
+    let link = session.base.join("here/models");
+    std::os::unix::fs::symlink(session.base.join("far/away"), &link).expect("link");
+    let here = session.base.join("here");
+    TabAction::ChangePaths(CurrentPath::One(here.clone())).schedule_active_tab();
+    session.loaded();
+    session.select(&["models"]);
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    assert_eq!(session.names(), ["deep"]);
+    session.select(&["deep"]);
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    let shown = |session: &mut Session| session.tab().current_path.single_path();
+    assert_eq!(shown(&mut session), Some(link.join("deep")));
+    assert_eq!(session.names(), ["x.txt"]);
+
+    session.press(Modifiers::ALT, Key::ArrowUp);
+    session.loaded();
+    assert_eq!(shown(&mut session), Some(link.clone()));
+    assert_eq!(session.selected(), ["deep"]);
+    session.press(Modifiers::ALT, Key::ArrowUp);
+    session.loaded();
+    assert_eq!(shown(&mut session), Some(here));
+    assert_eq!(session.selected(), ["models"]);
+
+    // New items in a folder reached through a link are found and named too.
+    TabAction::ChangePaths(CurrentPath::One(link)).schedule_active_tab();
+    session.loaded();
+    session.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    session.loaded();
+    assert_eq!(session.modal(), Some(ModalWindow::Rename));
+    session.press(Modifiers::NONE, Key::Escape);
+    assert!(session.base.join("far/away/New folder").is_dir());
+}
+
+#[test]
+fn conflicts_say_what_differs_and_can_be_settled_by_it() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new(
+        "conflicts",
+        &[
+            "from/same.txt",
+            "from/changed.txt",
+            "to/same.txt",
+            "to/changed.txt",
+        ],
+    );
+    let date = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (name, text, later) in [
+        ("from/same.txt", "same", 0),
+        ("to/same.txt", "same", 0),
+        ("from/changed.txt", "new", 60),
+        ("to/changed.txt", "old", 0),
+    ] {
+        let path = session.base.join(name);
+        std::fs::write(&path, text).expect("writes");
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(date + Duration::from_secs(later)))
+            .expect("dates");
+    }
+    let ctx = session.harness.ctx.clone();
+    let srcs = ["same.txt", "changed.txt"].map(|name| session.base.join("from").join(name));
+    let dst = session.base.join("to");
+    session
+        .harness
+        .state_mut()
+        .transfer(&ctx, srcs.to_vec(), dst, false);
+    settle(&mut session.harness);
+    assert_eq!(session.modal(), Some(ModalWindow::Conflict));
+    let _ = session
+        .harness
+        .get_by_label("Of the new items, 1 is the same, 1 is newer.");
+    session.click("Replace only items that changed");
+    session.loaded();
+    assert_eq!(session.modal(), None);
+    assert_eq!(session.read("to/changed.txt"), "new");
+    let message = &session.harness.state().file_ops.finished[0].message;
+    assert!(
+        message.ends_with("1 replaced · 1 left as they were"),
+        "{message}"
+    );
+}
+
+#[test]
+fn what_an_operation_made_is_selected() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("made", &["a.txt", "b.txt"]);
+    session.select(&["a.txt"]);
+    session.press(Modifiers::COMMAND, Key::D);
+    session.loaded();
+    assert_eq!(session.names(), ["a - Copy.txt", "a.txt", "b.txt"]);
+    assert_eq!(session.selected(), ["a - Copy.txt"]);
+}
+
+#[test]
+fn closing_waits_for_file_operations() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("quit", &["a.txt"]);
+    assert!(session.harness.state_mut().may_quit());
+    let mut op = activity::RunningOp::new(999, "Copying 1 item to b".to_owned());
+    op.set_paused(true);
+    session.harness.state_mut().file_ops.running.push(op);
+    let quits = |session: &Session| session.harness.state().quit.is_some();
+    for (answer, quitting) in [
+        ("Quit when done", true),
+        // The button in the status bar.
+        ("Quits when done", false),
+        ("Quit when done", true),
+    ] {
+        if quitting {
+            assert!(!session.harness.state_mut().may_quit(), "still copying");
+            settle(&mut session.harness);
+            assert_eq!(session.modal(), Some(ModalWindow::ConfirmQuit));
+        }
+        session.click(answer);
+        assert_eq!(session.modal(), None);
+        assert_eq!(quits(&session), quitting, "{answer}");
+    }
+    let op = &session.harness.state().file_ops.running[0];
+    assert_eq!(op.status(), None, "a paused copy would never be done");
+    session.harness.state_mut().file_ops.running.clear();
+    assert!(session.harness.state_mut().may_quit());
+}

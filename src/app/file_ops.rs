@@ -1,9 +1,12 @@
 //! Connects the background file-operation worker to the UI: submitting
-//! operations, progress in the status bar, undo/redo, refreshing affected
-//! folders and the dialogs that operations need (rename, confirm, conflicts).
+//! operations, undo/redo, refreshing affected folders, drag and drop and the
+//! dialogs that confirm an operation.
 
 use super::App;
+use super::activity::{OpState, RunningOp};
+use super::batch_rename::BatchRename;
 use super::commands::{ActionToPerform, COMMANDS_QUEUE, ModalWindow, TabAction};
+use super::conflicts::{Conflict, PendingTransfer};
 use super::ui::{self, DialogButton};
 use super::undo::{UndoItem, UndoStack};
 use crate::app::dock::TabId;
@@ -14,7 +17,7 @@ use crate::fileops::{
 use crate::helper::DataHolder;
 use crate::toast;
 use egui::{Context, Ui};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -28,14 +31,6 @@ pub enum AfterOp {
     Select,
     /// Select the single created item and start renaming it.
     SelectAndRename,
-}
-
-#[derive(Debug, Clone)]
-pub struct RunningOp {
-    pub id: u64,
-    pub description: String,
-    pub fraction: f32,
-    pub current: String,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +71,7 @@ impl FileOps {
         tab_id: Option<TabId>,
         after: AfterOp,
     ) -> u64 {
+        let description = op.describe();
         let done_message = op.describe_done();
         let paths = op.paths().into_iter().map(Path::to_path_buf).collect();
         let worker = self.worker.get_or_insert_with(|| {
@@ -86,6 +82,7 @@ impl FileOps {
             })
         });
         let id = worker.submit(op, origin);
+        self.running.push(RunningOp::new(id, description));
         self.submitted.insert(
             id,
             Submitted {
@@ -119,113 +116,18 @@ impl FileOps {
             worker.cancel(id);
         }
     }
-}
 
-/// State of the rename dialog.
-#[derive(Debug, Clone)]
-pub struct RenameState {
-    path: PathBuf,
-    name: String,
-    initialized: bool,
-}
-
-/// How the batch rename dialog builds new names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BatchMode {
-    /// Replace text in every name.
-    Replace,
-    /// Build names from a pattern with `{name}`, `{n}` and `{ext}`.
-    Pattern,
-}
-
-/// State of the batch rename dialog.
-#[derive(Debug, Clone)]
-pub struct BatchRename {
-    paths: Vec<PathBuf>,
-    mode: BatchMode,
-    find: String,
-    replace: String,
-    pattern: String,
-    start: usize,
-    focused: bool,
-}
-
-impl BatchRename {
-    pub fn new(paths: Vec<PathBuf>) -> Self {
-        Self {
-            paths,
-            mode: BatchMode::Replace,
-            find: String::new(),
-            replace: String::new(),
-            pattern: "{name} ({n}){ext}".to_owned(),
-            start: 1,
-            focused: false,
+    pub fn cancel_all(&self) {
+        for op in &self.running {
+            self.cancel(op.id);
         }
     }
 
-    /// The new name for each item, with a problem when it can't be used.
-    // `{name}` and friends are the pattern's own placeholders, not format args.
-    #[allow(clippy::literal_string_with_formatting_args)]
-    pub fn preview(&self) -> Vec<(PathBuf, String, Option<&'static str>)> {
-        let width = (self.start + self.paths.len()).to_string().len();
-        let names: Vec<String> = self
-            .paths
-            .iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let name = display_name(path);
-                match self.mode {
-                    BatchMode::Replace if self.find.is_empty() => name,
-                    BatchMode::Replace => name.replace(&self.find, &self.replace),
-                    BatchMode::Pattern => {
-                        let is_dir = path.is_dir() && !crate::fs_enum::is_package(path);
-                        let (stem, ext) = match name.rfind('.') {
-                            Some(dot) if dot > 0 && !is_dir => name.split_at(dot),
-                            _ => (name.as_str(), ""),
-                        };
-                        let number = format!("{:0width$}", self.start + index);
-                        self.pattern
-                            .replace("{name}", stem)
-                            .replace("{ext}", ext)
-                            .replace("{n}", &number)
-                    }
-                }
-            })
-            .collect();
-        let mut uses: HashMap<&str, usize> = HashMap::new();
-        for name in &names {
-            *uses.entry(name).or_default() += 1;
+    pub fn set_paused(&self, id: u64, paused: bool) {
+        if let Some(worker) = &self.worker {
+            worker.set_paused(id, paused);
         }
-        let renamed: HashSet<&Path> = self.paths.iter().map(PathBuf::as_path).collect();
-        self.paths
-            .iter()
-            .zip(&names)
-            .map(|(path, name)| {
-                let target = path.with_file_name(name);
-                let problem = fileops::validate_name(name).err().or_else(|| {
-                    if uses[name.as_str()] > 1 {
-                        Some("Two items would get this name.")
-                    } else if !renamed.contains(target.as_path())
-                        && target.symlink_metadata().is_ok()
-                    {
-                        Some("An item with this name already exists.")
-                    } else {
-                        None
-                    }
-                });
-                (path.clone(), name.clone(), problem)
-            })
-            .collect()
     }
-}
-
-/// A copy or move waiting for the user to decide how to handle conflicts.
-#[derive(Debug, Clone)]
-pub struct PendingTransfer {
-    srcs: Vec<PathBuf>,
-    dst: PathBuf,
-    moving: bool,
-    conflicts: Vec<String>,
 }
 
 /// State of the "Move to… / Copy to…" folder prompt.
@@ -276,6 +178,29 @@ pub struct PendingSelect {
     pub since: Instant,
 }
 
+impl PendingSelect {
+    /// Waits for `paths`. Listings have the real path of their folder, so
+    /// that is looked up for folders that are reached through a link.
+    pub fn new(paths: Vec<PathBuf>) -> Self {
+        let mut folders: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let paths = paths
+            .into_iter()
+            .filter_map(|path| {
+                let folder = path.parent()?.to_path_buf();
+                let real = folders
+                    .entry(folder)
+                    .or_insert_with_key(|folder| crate::helper::normalize_path(folder));
+                Some(real.join(path.file_name()?))
+            })
+            .collect();
+        Self {
+            paths,
+            rename: false,
+            since: Instant::now(),
+        }
+    }
+}
+
 impl App {
     /// Paths of the selected items in the active tab, in display order.
     pub(crate) fn selected_paths(&mut self) -> Vec<PathBuf> {
@@ -322,7 +247,7 @@ impl App {
     /// they were cut.
     pub(crate) fn paste_into(&mut self, ctx: &Context, folder: PathBuf) {
         let Some((paths, mode)) = clipboard::read_files() else {
-            toast!(Info, "There are no files on the clipboard.");
+            self.paste_contents(ctx, folder);
             return;
         };
         let moving = mode == clipboard::Mode::Cut;
@@ -330,6 +255,40 @@ impl App {
             self.tabs.cut = Arc::default();
         }
         self.transfer(ctx, paths, folder, moving);
+    }
+
+    /// Pastes text or a picture as a new file, named after what it holds.
+    fn paste_contents(&mut self, ctx: &Context, parent: PathBuf) {
+        let Some((name, contents)) = clipboard::read_contents() else {
+            toast!(Info, "There is nothing to paste on the clipboard.");
+            return;
+        };
+        let op = FileOp::NewFile {
+            parent,
+            name: name.to_owned(),
+            contents,
+        };
+        self.submit_file_op(ctx, op, AfterOp::SelectAndRename);
+    }
+
+    /// Works out the SHA-256 of the selected files. One on the clipboard, as
+    /// copied from a download page, is what it should be.
+    pub(crate) fn checksum_selection(&mut self, ctx: &Context) {
+        let files = self.selected_paths();
+        if files.is_empty() {
+            return;
+        }
+        let expected = clipboard::read_text().as_deref().and_then(find_sha256);
+        self.submit_file_op(ctx, FileOp::Checksum { files, expected }, AfterOp::Nothing);
+    }
+
+    /// Makes links in `folder` to the files on the clipboard.
+    pub(crate) fn paste_links(&mut self, ctx: &Context, folder: PathBuf) {
+        let Some((srcs, _)) = clipboard::read_files() else {
+            toast!(Info, "There are no files on the clipboard to link to.");
+            return;
+        };
+        self.submit_file_op(ctx, FileOp::Link { srcs, dst: folder }, AfterOp::Select);
     }
 
     /// Un-dims cut items once something else replaced them on the clipboard.
@@ -389,143 +348,6 @@ impl App {
         }
     }
 
-    /// Draws the dialog for `ModalWindow::BatchRename`.
-    #[allow(clippy::too_many_lines)]
-    pub(crate) fn batch_rename_ui(&mut self, ctx: &Context) {
-        let Some(state) = &mut self.batch_rename else {
-            ActionToPerform::CloseActiveModalWindow.schedule();
-            return;
-        };
-        let mut confirm = false;
-        let mut cancel = false;
-        let preview = state.preview();
-        let changes = preview
-            .iter()
-            .filter(|(path, name, _)| display_name(path) != *name)
-            .count();
-        let problems = preview.iter().filter(|(_, _, p)| p.is_some()).count();
-        let modal = egui::Modal::new(egui::Id::unique(ModalWindow::BatchRename))
-            .frame(ui::dialog_frame(ctx))
-            .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 64.0).clamp(320.0, 620.0));
-                ui.heading(format!("Rename {} items", state.paths.len()));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut state.mode, BatchMode::Replace, "Find and replace");
-                    ui.selectable_value(&mut state.mode, BatchMode::Pattern, "Name pattern");
-                });
-                match state.mode {
-                    BatchMode::Replace => {
-                        egui::Grid::new("batch_replace")
-                            .num_columns(2)
-                            .show(ui, |ui| {
-                                let label = ui.label("Find");
-                                let find = ui
-                                    .add(ui::text_field(ui, &mut state.find))
-                                    .labelled_by(label.id);
-                                if !state.focused {
-                                    state.focused = true;
-                                    find.request_focus();
-                                }
-                                ui.end_row();
-                                let label = ui.label("Replace with");
-                                ui.add(ui::text_field(ui, &mut state.replace))
-                                    .labelled_by(label.id);
-                                ui.end_row();
-                            });
-                    }
-                    BatchMode::Pattern => {
-                        egui::Grid::new("batch_pattern")
-                            .num_columns(2)
-                            .show(ui, |ui| {
-                                let label = ui.label("Pattern");
-                                ui.add(ui::text_field(ui, &mut state.pattern))
-                                    .labelled_by(label.id);
-                                ui.end_row();
-                                let label = ui.label("Start at");
-                                ui.add(egui::DragValue::new(&mut state.start).range(0..=100_000))
-                                    .labelled_by(label.id);
-                                ui.end_row();
-                            });
-                        ui.weak("{name} is the old name, {ext} its extension, {n} a number.");
-                    }
-                }
-                ui.separator();
-                let row_height = ui.spacing().interact_size.y;
-                egui::ScrollArea::vertical().max_height(260.0).show_rows(
-                    ui,
-                    row_height,
-                    preview.len(),
-                    |ui, rows| {
-                        egui::Grid::new("batch_preview")
-                            .num_columns(3)
-                            .striped(true)
-                            .start_row(rows.start)
-                            .show(ui, |ui| {
-                                for (path, name, problem) in &preview[rows] {
-                                    ui.label(display_name(path));
-                                    ui.label(ui::glyph(lucide_icons::Icon::ArrowRight));
-                                    match problem {
-                                        Some(problem) => {
-                                            ui.colored_label(ui.visuals().error_fg_color, name)
-                                                .on_hover_text(*problem);
-                                        }
-                                        None => {
-                                            ui.strong(name);
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    },
-                );
-                ui.separator();
-                if problems > 0 {
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("{problems} names can't be used; hover them for details."),
-                    );
-                }
-                let rename = format!("Rename {changes} items");
-                match ui::dialog_buttons(
-                    ui,
-                    false,
-                    &[
-                        DialogButton::primary(&rename).enabled(problems == 0 && changes > 0),
-                        DialogButton::plain("Cancel"),
-                    ],
-                ) {
-                    Some(0) => confirm = true,
-                    Some(_) => cancel = true,
-                    None => {}
-                }
-            });
-        if confirm {
-            let pairs: Vec<(PathBuf, PathBuf)> = preview
-                .into_iter()
-                .filter(|(path, name, _)| display_name(path) != *name)
-                .map(|(path, name, _)| {
-                    let target = path.with_file_name(&name);
-                    (path, target)
-                })
-                .collect();
-            self.batch_rename = None;
-            self.submit_file_op(ctx, FileOp::RenameMany(pairs), AfterOp::Select);
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        } else if cancel || modal.should_close() || escape_pressed(ctx) {
-            self.batch_rename = None;
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        }
-    }
-
-    pub(crate) fn begin_rename(&mut self, path: PathBuf) {
-        self.rename = Some(RenameState {
-            name: display_name(&path),
-            path,
-            initialized: false,
-        });
-        self.display_modal = Some(ModalWindow::Rename);
-    }
-
     pub(crate) fn new_item(&mut self, ctx: &Context, folder: bool) {
         let Some(parent) = self.current_folder() else {
             toast!(Info, "Open a single folder to create items in it.");
@@ -534,7 +356,17 @@ impl App {
         let op = if folder {
             FileOp::NewFolder { parent }
         } else {
-            FileOp::NewFile { parent }
+            FileOp::new_text_document(parent)
+        };
+        self.submit_file_op(ctx, op, AfterOp::SelectAndRename);
+    }
+
+    /// Copies a template into the folder and asks what to call it.
+    pub(crate) fn new_from_template(&mut self, ctx: &Context, template: PathBuf, parent: PathBuf) {
+        let op = FileOp::Copy {
+            srcs: vec![template],
+            dst: parent,
+            policy: ConflictPolicy::KeepBoth,
         };
         self.submit_file_op(ctx, op, AfterOp::SelectAndRename);
     }
@@ -557,12 +389,28 @@ impl App {
         if srcs.is_empty() {
             return;
         }
-        let conflicts: Vec<String> = srcs
+        // Cut items pasted a second time have already moved away.
+        let before = srcs.len();
+        let srcs: Vec<PathBuf> = srcs
+            .into_iter()
+            .filter(|src| fileops::exists(src))
+            .collect();
+        if srcs.is_empty() {
+            toast!(
+                Info,
+                "{}",
+                if before == 1 {
+                    "The item is no longer where it was."
+                } else {
+                    "The items are no longer where they were."
+                }
+            );
+            return;
+        }
+        let real_dst = crate::helper::normalize_path(&dst);
+        let conflicts: Vec<Conflict> = srcs
             .iter()
-            .filter(|src| src.parent() != Some(dst.as_path()))
-            .filter_map(|src| src.file_name())
-            .filter(|name| dst.join(name).symlink_metadata().is_ok())
-            .map(|name| name.to_string_lossy().into_owned())
+            .filter_map(|src| Conflict::find(src, &dst, Some(&real_dst)))
             .collect();
         if conflicts.is_empty() {
             self.submit_transfer(ctx, srcs, dst, moving, ConflictPolicy::KeepBoth);
@@ -618,7 +466,7 @@ impl App {
         }
     }
 
-    fn submit_transfer(
+    pub(crate) fn submit_transfer(
         &mut self,
         ctx: &Context,
         srcs: Vec<PathBuf>,
@@ -677,27 +525,45 @@ impl App {
         }
     }
 
-    pub(crate) fn handle_file_op_event(&mut self, event: FileOpEvent) {
+    pub(crate) fn handle_file_op_event(&mut self, ctx: &Context, event: FileOpEvent) {
         match event {
             FileOpEvent::Started { id, description } => {
-                self.file_ops.running.push(RunningOp {
-                    id,
-                    description,
-                    fraction: 0.0,
-                    current: String::new(),
-                });
+                let running = &mut self.file_ops.running;
+                if let Some(op) = running.iter_mut().find(|op| op.id == id) {
+                    op.state = OpState::Running;
+                } else {
+                    let mut op = RunningOp::new(id, description);
+                    op.state = OpState::Running;
+                    running.push(op);
+                }
             }
             FileOpEvent::Progress {
                 id,
                 fraction,
                 current,
+                bytes,
             } => {
                 if let Some(op) = self.file_ops.running.iter_mut().find(|op| op.id == id) {
-                    op.fraction = fraction;
-                    op.current = current;
+                    op.update(fraction, current, bytes);
                 }
             }
             FileOpEvent::Finished(outcome) => {
+                let took_long = self
+                    .file_ops
+                    .running
+                    .iter()
+                    .any(|op| op.id == outcome.id && op.took_long());
+                if took_long && !self.window_focused && !outcome.cancelled {
+                    ctx.send_viewport_cmd_to(
+                        self.focused_window.viewport(),
+                        egui::ViewportCommand::RequestUserAttention(
+                            egui::UserAttentionType::Informational,
+                        ),
+                    );
+                }
+                if let Some(checksums) = &outcome.checksums {
+                    show_checksums(ctx, checksums);
+                }
                 self.finish_file_op(outcome);
                 self.plugins.file_op_finished();
             }
@@ -707,10 +573,14 @@ impl App {
     fn finish_file_op(&mut self, outcome: Outcome) {
         self.file_ops.running.retain(|op| op.id != outcome.id);
         let submitted = self.file_ops.submitted.remove(&outcome.id);
-        self.file_ops.finished.push_back(FinishedOp {
-            message: submitted
+        let message = result_message(
+            submitted
                 .as_ref()
-                .map_or_else(|| outcome.description.clone(), |s| s.done_message.clone()),
+                .map_or(outcome.description.as_str(), |s| s.done_message.as_str()),
+            &outcome,
+        );
+        self.file_ops.finished.push_back(FinishedOp {
+            message: message.clone(),
             errors: outcome.errors.clone(),
             cancelled: outcome.cancelled,
             when: Instant::now(),
@@ -769,10 +639,13 @@ impl App {
             toast!(Info, "Cancelled: {}", outcome.description);
         } else if let Some(submitted) = &submitted
             && matches!(outcome.origin, Origin::User)
-            && outcome.undo.is_some()
             && submitted.after != AfterOp::SelectAndRename
         {
-            toast!(Success, "{} · Ctrl+Z to undo", submitted.done_message);
+            if outcome.undo.is_some() {
+                toast!(Success, "{message} · Ctrl+Z to undo");
+            } else if outcome.replaced > 0 || outcome.skipped > 0 {
+                toast!(Success, "{message}");
+            }
         }
 
         let Some(submitted) = submitted else {
@@ -787,9 +660,8 @@ impl App {
         };
         if let Some(tab) = tab {
             tab.pending_select = Some(PendingSelect {
-                paths: outcome.created,
                 rename: submitted.after == AfterOp::SelectAndRename,
-                since: Instant::now(),
+                ..PendingSelect::new(outcome.created)
             });
         }
     }
@@ -804,6 +676,9 @@ impl App {
                     .get_paths()
                     .iter()
                     .any(|shown| dirs.iter().any(|dir| same_dir(shown, dir)))
+                    || tab
+                        .real_folder()
+                        .is_some_and(|real| dirs.iter().any(|dir| same_dir(real, dir)))
                     || tab.search_depth() > 1
                     || (trash_changed && tab.current_path.is_trash())
             })
@@ -1031,136 +906,6 @@ impl App {
             });
     }
 
-    /// Status-bar indicator for running operations, with progress and Cancel.
-    pub(crate) fn file_ops_status(&self, ui: &mut Ui) {
-        if !self.file_ops.finished.is_empty() {
-            ui.separator();
-            let response = ui::icon_button(ui, lucide_icons::Icon::History, "Activity", false);
-            egui::Popup::menu(&response).show(|ui| {
-                ui.set_min_width(320.0);
-                ui.strong("Recent activity");
-                for op in self.file_ops.finished.iter().rev() {
-                    ui.horizontal(|ui| {
-                        let (mark, color) = if !op.errors.is_empty() {
-                            ("✗", ui.visuals().error_fg_color)
-                        } else if op.cancelled {
-                            ("–", ui.visuals().weak_text_color())
-                        } else {
-                            ("✓", ui::Palette::of(ui).accent)
-                        };
-                        ui.colored_label(color, mark);
-                        let label = ui.label(&op.message);
-                        if !op.errors.is_empty() {
-                            label.on_hover_text(op.errors.join("\n"));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.weak(ago(op.when));
-                        });
-                    });
-                }
-                if let Some(next) = self.file_ops.undo.peek_undo() {
-                    ui.separator();
-                    if ui
-                        .button(format!("Undo {} (Ctrl+Z)", next.label()))
-                        .clicked()
-                    {
-                        ActionToPerform::RunCommand(super::keymap::Command::Undo).schedule();
-                        ui.close();
-                    }
-                }
-            });
-        }
-        for op in &self.file_ops.running {
-            ui.separator();
-            ui.add(
-                egui::ProgressBar::new(op.fraction)
-                    .desired_width(140.0)
-                    .show_percentage(),
-            )
-            .on_hover_text(if op.current.is_empty() {
-                op.description.clone()
-            } else {
-                format!("{}\n{}", op.description, op.current)
-            });
-            ui.weak(&op.description);
-            if ui::icon_button(ui, lucide_icons::Icon::X, "Cancel", false).clicked() {
-                self.file_ops.cancel(op.id);
-            }
-        }
-    }
-
-    /// Draws the dialog for `ModalWindow::Rename`.
-    pub(crate) fn rename_ui(&mut self, ctx: &Context) {
-        let Some(state) = &mut self.rename else {
-            ActionToPerform::CloseActiveModalWindow.schedule();
-            return;
-        };
-        let mut commit = false;
-        let mut cancel = false;
-        let original = display_name(&state.path);
-        let error = rename_error(&state.path, &original, &state.name);
-        let modal = egui::Modal::new(egui::Id::unique(ModalWindow::Rename))
-            .frame(ui::dialog_frame(ctx))
-            .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 64.0).clamp(280.0, 420.0));
-                ui.heading("Rename");
-                let label = ui.label("New name");
-                let id = egui::Id::unique("rename_field");
-                let response = ui
-                    .add(
-                        ui::text_field(ui, &mut state.name)
-                            .id(id)
-                            .desired_width(ui.available_width()),
-                    )
-                    .labelled_by(label.id);
-                if !state.initialized {
-                    state.initialized = true;
-                    response.request_focus();
-                    select_stem(
-                        ctx,
-                        id,
-                        &state.name,
-                        state.path.is_dir() && !crate::fs_enum::is_package(&state.path),
-                    );
-                }
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    commit = true;
-                }
-                if let Some(error) = error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                let can_rename = error.is_none() && state.name != original;
-                match ui::dialog_buttons(
-                    ui,
-                    false,
-                    &[
-                        DialogButton::primary("Rename").enabled(can_rename),
-                        DialogButton::plain("Cancel"),
-                    ],
-                ) {
-                    Some(0) => commit = true,
-                    Some(_) => cancel = true,
-                    None => {}
-                }
-            });
-        let unchanged = state.name == original;
-        if commit && (error.is_some() || unchanged) {
-            // Enter on an unchanged name just closes; on an invalid one, stay.
-            commit = false;
-            cancel = unchanged;
-        }
-        if commit {
-            let from = state.path.clone();
-            let to = from.with_file_name(&state.name);
-            self.rename = None;
-            self.submit_file_op(ctx, FileOp::Rename { from, to }, AfterOp::Select);
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        } else if cancel || modal.should_close() || escape_pressed(ctx) {
-            self.rename = None;
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        }
-    }
-
     /// Draws the dialog for `ModalWindow::ConfirmDelete`.
     pub(crate) fn confirm_delete_ui(&mut self, ctx: &Context) {
         let mut confirmed = false;
@@ -1362,57 +1107,6 @@ impl App {
             ActionToPerform::CloseActiveModalWindow.schedule();
         }
     }
-
-    /// Draws the dialog for `ModalWindow::Conflict`.
-    pub(crate) fn conflict_ui(&mut self, ctx: &Context) {
-        let Some(pending) = &self.pending_transfer else {
-            ActionToPerform::CloseActiveModalWindow.schedule();
-            return;
-        };
-        let mut choice = None;
-        let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique(ModalWindow::Conflict))
-            .frame(ui::dialog_frame(ctx))
-            .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 64.0).clamp(300.0, 460.0));
-                ui.heading("Replace or skip items");
-                ui.label(match pending.conflicts.as_slice() {
-                    [one] => format!(
-                        "The destination \"{}\" already has an item named \"{one}\".",
-                        display_name(&pending.dst)
-                    ),
-                    many => format!(
-                        "The destination \"{}\" already has {} items with the same names.",
-                        display_name(&pending.dst),
-                        many.len()
-                    ),
-                });
-                ui.add_space(12.0);
-                let size = [ui.available_width(), ui::control_height(ui)];
-                for (label, policy) in [
-                    (
-                        "Replace the items in the destination",
-                        ConflictPolicy::Replace,
-                    ),
-                    ("Skip these items", ConflictPolicy::Skip),
-                    ("Keep both (rename the new items)", ConflictPolicy::KeepBoth),
-                ] {
-                    if ui.add_sized(size, egui::Button::new(label)).clicked() {
-                        choice = Some(policy);
-                    }
-                }
-                cancel = ui::dialog_buttons(ui, false, &[DialogButton::plain("Cancel")]).is_some();
-            });
-        if let Some(policy) = choice
-            && let Some(pending) = self.pending_transfer.take()
-        {
-            self.submit_transfer(ctx, pending.srcs, pending.dst, pending.moving, policy);
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        } else if cancel || modal.should_close() || escape_pressed(ctx) {
-            self.pending_transfer = None;
-            ActionToPerform::CloseActiveModalWindow.schedule();
-        }
-    }
 }
 
 /// Items being dragged inside the app (egui drag-and-drop payload).
@@ -1477,18 +1171,6 @@ pub fn pointer_in_rect(ui: &Ui, rect: egui::Rect) -> bool {
     ui.clip_rect().intersect(rect).contains(pos)
 }
 
-#[cfg(unix)]
-fn device_of(path: &Path) -> Option<u64> {
-    use std::os::unix::fs::MetadataExt as _;
-    let mut candidate = path;
-    loop {
-        if let Ok(meta) = std::fs::metadata(candidate) {
-            return Some(meta.dev());
-        }
-        candidate = candidate.parent()?;
-    }
-}
-
 /// Whether dropping `srcs` onto `dst` moves them (otherwise copies). Like
 /// Dolphin/Explorer: Ctrl copies, Shift moves, and without modifiers items move
 /// within a filesystem and copy across filesystems.
@@ -1499,19 +1181,7 @@ pub fn drop_moves(srcs: &[PathBuf], dst: &Path, modifiers: egui::Modifiers) -> b
     if modifiers.shift {
         return true;
     }
-    #[cfg(unix)]
-    if let Some(dst_dev) = device_of(dst)
-        && srcs
-            .iter()
-            .all(|src| std::fs::symlink_metadata(src).is_ok())
-    {
-        return srcs.iter().all(|src| {
-            let src_dir = src.parent().unwrap_or(src);
-            device_of(src_dir) == Some(dst_dev)
-        });
-    }
-    srcs.iter()
-        .all(|src| src.components().next() == dst.components().next())
+    srcs.iter().all(|src| fileops::volume::same(src, dst))
 }
 
 /// Whether `src` already sits directly in `dst`, so dropping it there does nothing.
@@ -1667,13 +1337,77 @@ pub fn escape_pressed(ctx: &Context) -> bool {
     ctx.input(|i| i.key_pressed(egui::Key::Escape))
 }
 
-/// "just now", "5 min ago", "2 h ago".
-fn ago(when: Instant) -> String {
-    let secs = when.elapsed().as_secs();
-    match secs {
-        0..=59 => "just now".to_owned(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        _ => format!("{} h ago", secs / 3600),
+/// What was `done`, with what became of the files that were there already.
+fn result_message(done: &str, outcome: &Outcome) -> String {
+    let nothing_new = outcome.skipped > 0
+        && outcome.replaced == 0
+        && outcome.undo.is_none()
+        && outcome.errors.is_empty();
+    let mut parts = vec![if nothing_new {
+        "Nothing had to change".to_owned()
+    } else {
+        done.to_owned()
+    }];
+    if outcome.replaced > 0 {
+        parts.push(format!("{} replaced", outcome.replaced));
+    }
+    if outcome.skipped > 0 {
+        parts.push(format!("{} left as they were", outcome.skipped));
+    }
+    parts.join(" · ")
+}
+
+/// The SHA-256 in `text`, when there is exactly one.
+fn find_sha256(text: &str) -> Option<String> {
+    let mut sums = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| word.len() == 64 && word.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let sum = sums.next()?.to_ascii_lowercase();
+    sums.next().is_none().then_some(sum)
+}
+
+/// Says whether a checksum is the expected one, or copies it when nothing
+/// was expected.
+fn show_checksums(ctx: &Context, checksums: &fileops::Checksums) {
+    match (checksums.files.as_slice(), &checksums.expected) {
+        ([], _) => {}
+        ([(file, sum)], Some(expected)) if sum == expected => {
+            toast!(
+                Success,
+                "{} matches the SHA-256 on the clipboard",
+                display_name(file)
+            );
+        }
+        ([(file, sum)], Some(_)) => {
+            toast!(
+                Error,
+                "{} doesn't match the SHA-256 on the clipboard. It is {sum}",
+                display_name(file)
+            );
+        }
+        ([(file, sum)], None) => {
+            ctx.copy_text(sum.clone());
+            toast!(Success, "Copied the SHA-256 of {}", display_name(file));
+        }
+        (files, expected) => {
+            if let Some(expected) = expected
+                && let Some((file, _)) = files.iter().find(|(_, sum)| sum == expected)
+            {
+                toast!(
+                    Success,
+                    "{} matches the SHA-256 on the clipboard",
+                    display_name(file)
+                );
+                return;
+            }
+            // The form `sha256sum` writes and checks.
+            let lines: Vec<String> = files
+                .iter()
+                .map(|(file, sum)| format!("{sum}  {}", display_name(file)))
+                .collect();
+            ctx.copy_text(lines.join("\n"));
+            toast!(Success, "Copied the SHA-256 of {} files", files.len());
+        }
     }
 }
 
@@ -1697,79 +1431,9 @@ fn same_dir(a: &Path, b: &Path) -> bool {
             && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase())
 }
 
-/// Why `name` can't be used for renaming `path`, if it can't.
-fn rename_error(path: &Path, original: &str, name: &str) -> Option<&'static str> {
-    if name == original {
-        return None;
-    }
-    if let Err(error) = fileops::validate_name(name) {
-        return Some(error);
-    }
-    let target = path.with_file_name(name);
-    if target.symlink_metadata().is_ok() && !fileops::is_respelling(path, &target) {
-        return Some("An item with this name already exists.");
-    }
-    None
-}
-
-/// Selects the name without its extension, so typing replaces just the stem.
-fn select_stem(ctx: &Context, id: egui::Id, name: &str, is_dir: bool) {
-    use egui::text::{CCursor, CCursorRange};
-    let stem_chars = match name.rfind('.') {
-        Some(dot) if dot > 0 && !is_dir => name[..dot].chars().count(),
-        _ => name.chars().count(),
-    };
-    let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
-    state.cursor.set_char_range(Some(CCursorRange::two(
-        CCursor::new(0),
-        CCursor::new(stem_chars),
-    )));
-    egui::TextEdit::store_state(ctx, id, state);
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{BatchMode, BatchRename, already_in, drop_moves, paths_as_text};
-
-    #[test]
-    fn batch_rename_previews_patterns_and_problems() {
-        let mut batch = BatchRename::new(vec![
-            PathBuf::from("/nowhere/a.jpg"),
-            PathBuf::from("/nowhere/b.jpg"),
-        ]);
-        batch.mode = BatchMode::Pattern;
-        batch.pattern = "Trip {n}{ext}".into();
-        let names: Vec<String> = batch.preview().into_iter().map(|(_, n, _)| n).collect();
-        assert_eq!(names, vec!["Trip 1.jpg", "Trip 2.jpg"]);
-        batch.pattern = "same".into();
-        assert!(
-            batch
-                .preview()
-                .iter()
-                .all(|(_, _, problem)| problem.is_some())
-        );
-        batch.mode = BatchMode::Replace;
-        batch.find = ".jpg".into();
-        batch.replace = ".jpeg".into();
-        assert_eq!(batch.preview()[0].1, "a.jpeg");
-    }
-
-    #[test]
-    fn a_batch_may_take_over_its_own_names_but_no_others() {
-        let dir = std::env::temp_dir().join(format!("lwa_batch_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
-        let paths = ["1.txt", "2.txt", "3.txt"].map(|name| dir.join(name));
-        for path in &paths {
-            std::fs::write(path, "").expect("write");
-        }
-        let mut batch = BatchRename::new(paths[..2].to_vec());
-        batch.mode = BatchMode::Pattern;
-        batch.pattern = "{n}{ext}".into();
-        batch.start = 2;
-        let problems: Vec<bool> = batch.preview().iter().map(|row| row.2.is_some()).collect();
-        assert_eq!(problems, [false, true]);
-        let _ = std::fs::remove_dir_all(dir);
-    }
+    use super::{already_in, drop_moves, paths_as_text};
 
     /// Files dropped from another app onto the pane that already holds them
     /// must not fall through to the active pane.
@@ -1832,6 +1496,21 @@ mod tests {
             already_in(src, Path::new("/DATA")),
             cfg!(any(windows, target_os = "macos"))
         );
+    }
+
+    #[test]
+    fn a_checksum_is_found_in_what_was_copied_around_it() {
+        let sum = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let upper = sum.to_uppercase();
+        for text in [
+            sum.to_owned(),
+            format!("sha256:{upper}\n"),
+            format!("{sum}  a.iso"),
+        ] {
+            assert_eq!(super::find_sha256(&text).as_deref(), Some(sum));
+        }
+        assert_eq!(super::find_sha256(&format!("{sum} {sum}")), None);
+        assert_eq!(super::find_sha256("no checksum"), None);
     }
 
     #[test]

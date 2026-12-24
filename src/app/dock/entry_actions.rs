@@ -6,7 +6,6 @@ use crate::app::assets::Preview;
 use crate::app::assets::PreviewIntent;
 use crate::app::commands::ActionToPerform;
 use crate::app::commands::TabAction;
-use crate::app::dock::TabId;
 use crate::app::keymap::{self, Command};
 use crate::app::top_bottom::sort_submenu;
 use crate::data::files::EntryRef;
@@ -105,12 +104,15 @@ impl EntryMenu<'_, '_> {
             }
         }
         ui.menu_button("More", |ui| {
-            ui.menu_button("Move to", |ui| transfer_menu(ui, targets, self.paths, true));
+            ui.menu_button("Move to", |ui| {
+                transfer_menu(ui, targets, self.paths, true);
+            });
             ui.menu_button("Copy to", |ui| {
                 transfer_menu(ui, targets, self.paths, false);
             });
             keymap::menu_button(ui, Command::Duplicate);
             keymap::menu_button(ui, Command::CopyAsPath);
+            keymap::menu_button(ui, Command::Checksum);
             keymap::menu_button(ui, Command::DeletePermanently);
             if self
                 .paths
@@ -151,6 +153,50 @@ impl EntryMenu<'_, '_> {
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         let _ = ui;
+    }
+}
+
+/// The user's templates (`~/Templates`), as entries of the New menu.
+fn template_items(ui: &mut Ui, parent: &Path) {
+    // Other systems have no such folder, or keep other things in it.
+    let folder = directories::UserDirs::new()
+        .filter(|_| cfg!(all(unix, not(target_os = "macos"))))
+        .and_then(|dirs| {
+            // Turned off by pointing it at the home folder.
+            dirs.template_dir()
+                .filter(|folder| *folder != dirs.home_dir())
+                .map(Path::to_path_buf)
+        });
+    let mut templates: Vec<PathBuf> = folder
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| !crate::data::files::is_hidden_name(&name.to_string_lossy()))
+        })
+        .collect();
+    if templates.is_empty() {
+        return;
+    }
+    templates.sort();
+    crate::app::menus::separator(ui);
+    for template in templates {
+        let name = template
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        if ui.button(name).clicked() {
+            ActionToPerform::NewFromTemplate {
+                template,
+                parent: parent.to_path_buf(),
+            }
+            .schedule();
+            ui.close();
+        }
     }
 }
 
@@ -271,15 +317,13 @@ impl MyTabViewer<'_> {
                     return;
                 }
                 keymap::menu_button(ui, Command::Paste);
+                keymap::menu_button(ui, Command::PasteLink);
                 ui.add_enabled_ui(tab.current_path.single_path().is_some(), |ui| {
                     ui.menu_button("New", |ui| {
                         keymap::menu_button(ui, Command::NewFolder);
-                        if ui.button("Text document").clicked() {
-                            if let Some(parent) = tab.current_path.single_path() {
-                                ActionToPerform::FileOp(crate::fileops::FileOp::NewFile { parent })
-                                    .schedule();
-                            }
-                            ui.close();
+                        keymap::menu_button(ui, Command::NewTextFile);
+                        if let Some(parent) = tab.current_path.single_path() {
+                            template_items(ui, &parent);
                         }
                     });
                 });
@@ -311,15 +355,18 @@ impl MyTabViewer<'_> {
         }
     }
 
-    pub(super) fn activate_entry(entry: &EntryRef<'_>, tab_id: TabId, open_in_new_tab: bool) {
+    pub(super) fn activate_entry(tab: &TabData, entry: &EntryRef<'_>, open_in_new_tab: bool) {
         if entry.is_file() {
             ActionToPerform::SystemOpen(entry.full_path_string().into()).schedule();
-        } else if let Ok(path) = std::fs::canonicalize(entry.get_path()) {
-            if open_in_new_tab {
-                ActionToPerform::NewTab(path).schedule();
-            } else {
-                TabAction::ChangePaths(path.into()).schedule_tab(tab_id);
-            }
+            return;
+        }
+        let path = tab.opened_path(entry);
+        if !path.is_dir() {
+            toast!(Error, "{} leads nowhere", entry.file_name);
+        } else if open_in_new_tab {
+            ActionToPerform::NewTab(path).schedule();
+        } else {
+            TabAction::ChangePaths(path.into()).schedule_tab(tab.id);
         }
     }
 

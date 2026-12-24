@@ -1062,10 +1062,12 @@ fn keyboard_selects_and_renames_without_hovering_the_list() {
     let _ = harness.get_by_label("Find and replace");
     harness.key_press(egui::Key::Escape);
     harness.run_steps(2);
-    // The test frame doesn't process queued actions; run them like the app.
-    let ctx = harness.ctx.clone();
-    harness.state_mut().drain_command_queue(&ctx);
-    assert_eq!(harness.state().display_modal, None);
+    // The test frame doesn't process queued actions. Closing also reloads the
+    // folder, which doesn't exist, so only the closing is done here.
+    let closes = std::iter::from_fn(|| COMMANDS_QUEUE.pop())
+        .any(|action| matches!(action, ActionToPerform::CloseActiveModalWindow));
+    assert!(closes);
+    harness.state_mut().display_modal = None;
     // With one item, F2 renames just that one.
     harness.key_press(egui::Key::Home);
     harness.run_steps(2);
@@ -2221,8 +2223,7 @@ fn dropping_items_into_their_own_folder_does_nothing() {
 }
 
 /// Runs frames until `done`, reporting what the plugins were doing if never.
-#[cfg(unix)]
-fn wait(
+pub fn wait(
     harness: &mut Harness<'_, App>,
     what: &str,
     mut done: impl FnMut(&Harness<'_, App>) -> bool,
@@ -2249,8 +2250,7 @@ fn wait(
 }
 
 /// A harness running the real app loop: queue, plugin workers and modals.
-#[cfg(unix)]
-fn plugin_harness(app: App) -> Harness<'static, App> {
+pub fn app_loop_harness(app: App) -> Harness<'static, App> {
     Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
         // Fast enough for two clicks to make a double-click.
@@ -2283,7 +2283,7 @@ fn running_plugins(dir: &Path) -> Harness<'static, App> {
     tab.current_path = CurrentPath::One(dir.to_path_buf());
     let mut tabs = Workspace::from_tabs(vec![tab]);
     tabs.focused = true;
-    let mut harness = plugin_harness(App {
+    let mut harness = app_loop_harness(App {
         tabs,
         plugins: crate::plugins::PluginHost::bundled_only(),
         ..Default::default()
@@ -2474,7 +2474,7 @@ fn slow_harness(name: &str) -> (Harness<'static, App>, PathBuf, PathBuf, PathBuf
     tab.current_path = CurrentPath::One(one.clone());
     let mut tabs = Workspace::from_tabs(vec![tab]);
     tabs.focused = true;
-    let mut harness = plugin_harness(App {
+    let mut harness = app_loop_harness(App {
         tabs,
         plugins: crate::plugins::PluginHost::with_plugins(vec![slow_plugin()]),
         ..Default::default()
@@ -2536,8 +2536,7 @@ fn click_status_item(harness: &mut Harness<'_, App>, label: &str) {
 }
 
 /// Lets a dialog finish moving during its first frames, or anything queued land.
-#[cfg(unix)]
-fn settle(harness: &mut Harness<'_, App>) {
+pub fn settle(harness: &mut Harness<'_, App>) {
     for _ in 0..6 {
         harness.step();
     }
@@ -3472,7 +3471,7 @@ fn folder_usage_and_rust_clean_through_the_app() {
         plugins: crate::plugins::PluginHost::bundled_only(),
         ..Default::default()
     };
-    let mut harness = plugin_harness(app);
+    let mut harness = app_loop_harness(app);
     let running = |harness: &Harness<'_, App>, id: &str| {
         harness.state().plugins.plugins.iter().any(|plugin| {
             plugin.id() == id && matches!(plugin.status, crate::plugins::host::Status::Running)

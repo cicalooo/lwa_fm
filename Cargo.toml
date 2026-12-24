@@ -28,7 +28,7 @@ profiling = ["dep:puffin", "dep:puffin_http", "dep:puffin_egui", "profiling/prof
 
 [dependencies]
 lucide-icons = "=1.67.0"
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 sled = "0.34"
 mlua = { version = "0.11", features = ["lua54", "vendored", "serialize"] }
 toml = "1"
@@ -76,7 +76,7 @@ crossbeam = "0.8"
 # Unreleased egui 0.37 bump (anhosh/egui_dock#354); go back to crates.io once released.
 egui_dock = { git = "https://github.com/crumblingstatue/egui_dock.git", rev = "4bd1dcd90c7a71ed3bf38159f49a2992fa653c2c", features = ["serde"] }
 trash = "5.2"
-arboard = "3.4.1"
+arboard = "3.5"
 rayon = "1.10"
 bincode = "=2.0.1"
 egui_taffy = "=0.15.0"
@@ -133,6 +133,8 @@ windows = { version = "0.59", features = [
     "Wdk_Storage_FileSystem",
 ] }
 systemicons = { git = "https://github.com/Leinnan/systemicons.git" }
+# Links to folders that need no special rights; the standard library can't make them yet.
+junction = "2.1"
 
 # Drag files out to other apps (Windows uses the shell directly); objc2 for
 # the pasteboard and open panel (`src/macos_tools.rs`).
@@ -145,6 +147,11 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
 libc = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+# Free space, and on Linux instant copies and extended attributes; the
+# Wayland crates already bring it in.
+rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 libc = "0.2"

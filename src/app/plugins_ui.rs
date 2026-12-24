@@ -70,11 +70,7 @@ impl App {
             }
             AppRequest::Select(paths) => {
                 if let Some(tab) = self.tabs.get_current_tab() {
-                    tab.pending_select = Some(super::file_ops::PendingSelect {
-                        paths,
-                        rename: false,
-                        since: std::time::Instant::now(),
-                    });
+                    tab.pending_select = Some(super::file_ops::PendingSelect::new(paths));
                 }
             }
             AppRequest::SystemOpen(path) => {
