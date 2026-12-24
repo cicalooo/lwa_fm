@@ -148,6 +148,7 @@ impl EntryMenu<'_, '_> {
             keymap::menu_button(ui, Command::Duplicate);
             keymap::menu_button(ui, Command::CopyAsPath);
             keymap::menu_button(ui, Command::Checksum);
+            keymap::menu_button(ui, Command::SelectSameKind);
             keymap::menu_button(ui, Command::DeletePermanently);
             if self
                 .paths
@@ -354,6 +355,10 @@ impl MyTabViewer<'_> {
                 }
                 keymap::menu_button(ui, Command::Paste);
                 keymap::menu_button(ui, Command::PasteLink);
+                ui.menu_button("Select", |ui| {
+                    ui.weak("All: Ctrl+A · Invert: Ctrl+Shift+I");
+                    keymap::menu_button(ui, Command::SelectMatching);
+                });
                 ui.add_enabled_ui(tab.current_path.single_path().is_some(), |ui| {
                     ui.menu_button("New", |ui| {
                         keymap::menu_button(ui, Command::NewFolder);

@@ -55,6 +55,7 @@ mod path_editor;
 mod perf_tests;
 mod plugins_ui;
 mod rename;
+mod select_matching;
 mod settings;
 mod side_panel;
 #[cfg(windows)]
@@ -209,6 +210,8 @@ pub struct App {
     /// Closing was asked for while files were still being worked on.
     #[serde(skip)]
     quit: Option<activity::Quit>,
+    #[serde(skip)]
+    select_matching: select_matching::SelectMatching,
     #[cfg(feature = "profiling")]
     #[serde(skip)]
     profiler_visible: bool,
@@ -248,6 +251,7 @@ impl App {
                 ModalWindow::BatchRename => self.batch_rename_ui(ctx),
                 ModalWindow::ConfirmEject => self.confirm_eject_ui(ctx),
                 ModalWindow::ConfirmQuit => self.confirm_quit_ui(ctx),
+                ModalWindow::SelectMatching => self.select_matching_ui(ctx),
                 ModalWindow::PluginForm => {
                     if self.plugins.form_ui(ctx) {
                         // A form opened from a results dialog goes back to it.
@@ -665,6 +669,7 @@ impl Default for App {
             pending_transfer: None,
             cut_sequence: 0,
             quit: None,
+            select_matching: select_matching::SelectMatching::default(),
             choose_folder: None,
             saved_editor: None,
             batch_rename: None,
@@ -1543,6 +1548,14 @@ impl App {
                 }
             }
             Command::Checksum => self.checksum_selection(ctx),
+            Command::SelectMatching => {
+                ActionToPerform::ToggleModalWindow(ModalWindow::SelectMatching).schedule();
+            }
+            Command::SelectSameKind => {
+                if let Some(tab) = self.tabs.get_current_tab() {
+                    tab.select_same_kind();
+                }
+            }
             Command::CopyAsPath => {
                 let paths = self.selected_paths();
                 if !paths.is_empty() {

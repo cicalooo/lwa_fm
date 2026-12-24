@@ -52,6 +52,8 @@ pub enum Command {
     CopyAsPath,
     /// Works out the SHA-256 of the selected files.
     Checksum,
+    SelectMatching,
+    SelectSameKind,
     SaveSearch,
     /// Toggles "match case" in the open search.
     MatchCase,
@@ -104,6 +106,8 @@ impl Command {
             Self::PasteLink => "Paste as link",
             Self::CopyAsPath => "Copy as path",
             Self::Checksum => "SHA-256 checksum",
+            Self::SelectMatching => "Select matching…",
+            Self::SelectSameKind => "Select the same type",
             Self::SaveSearch => "Save search",
             Self::MatchCase => "Match case",
             Self::SelectTab(9) => "Go to the last tab",
@@ -179,6 +183,8 @@ pub const BINDINGS: &[Binding<Command>] = &[
     bind(CMD, Key::C, Command::Copy, false),
     bind(CMD, Key::V, Command::Paste, false),
     bind(CMD_SHIFT, Key::V, Command::PasteLink, false),
+    bind(CMD_SHIFT, Key::A, Command::SelectMatching, false),
+    bind(CMD_ALT, Key::A, Command::SelectSameKind, false),
     bind(CMD, Key::S, Command::SaveSearch, true),
     bind(ALT, Key::C, Command::MatchCase, true),
     bind(CMD, Key::Num1, Command::SelectTab(1), true),

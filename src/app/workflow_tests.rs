@@ -338,6 +338,33 @@ fn what_an_operation_made_is_selected() {
 }
 
 #[test]
+fn matching_items_can_be_selected_without_hiding_the_rest() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("matching", &["a.png", "b.jpg", "c.png", "d.txt", "sub/"]);
+    session.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    assert_eq!(session.modal(), Some(ModalWindow::SelectMatching));
+    session.fill_in("*.png");
+    let _ = session.harness.get_by_label("2 items match");
+    session.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(session.modal(), None);
+    // Closing a dialog reads the folder again.
+    session.loaded();
+    assert_eq!(session.selected(), ["a.png", "c.png"]);
+    assert_eq!(session.names().len(), 5);
+
+    // Typing replaces the last search.
+    session.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    session.fill_in("b.*");
+    session.click("Add");
+    session.loaded();
+    assert_eq!(session.selected(), ["a.png", "b.jpg", "c.png"]);
+
+    session.select(&["b.jpg", "a.png"]);
+    session.press(Modifiers::COMMAND | Modifiers::ALT, Key::A);
+    assert_eq!(session.selected(), ["a.png", "b.jpg", "c.png"]);
+}
+
+#[test]
 fn items_go_to_the_other_pane() {
     let _guard = egui_mev_test::snapshot_lock();
     let mut session = Session::new("panes", &["left/a.txt", "left/b.txt", "right/"]);

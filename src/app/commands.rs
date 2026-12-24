@@ -67,6 +67,7 @@ pub enum ModalWindow {
     ConfirmEject,
     /// Closing would cut file operations short.
     ConfirmQuit,
+    SelectMatching,
     /// A plugin action's form.
     PluginForm,
     /// A plugin action's options and results.
@@ -86,6 +87,7 @@ impl Display for ModalWindow {
             Self::Conflict => write!(f, "Replace or skip"),
             Self::ConfirmEject => write!(f, "Eject drive"),
             Self::ConfirmQuit => write!(f, "Quit"),
+            Self::SelectMatching => write!(f, "Select matching"),
             Self::PluginForm => write!(f, "Plugin"),
             Self::PluginResults => write!(f, "Plugin results"),
             Self::ChooseFolder => write!(f, "Choose folder"),
