@@ -14,6 +14,7 @@ pub struct InspectorView {
     pub tab_id: TabId,
     pub paths: Vec<PathBuf>,
     pub entry: Option<DirEntry>,
+    pub show_hidden: bool,
 }
 impl App {
     pub(crate) fn inspector_view(&mut self, _ctx: &Context) -> Option<InspectorView> {
@@ -25,6 +26,7 @@ impl App {
             .collect();
         Some(InspectorView {
             tab_id: tab.id,
+            show_hidden: tab.show_hidden,
             paths: entries.iter().map(DirEntry::get_path).collect(),
             entry: if entries.len() == 1 {
                 entries.into_iter().next()
@@ -62,12 +64,21 @@ impl App {
                 let width = ui.available_width();
                 ui::card(ui).show(ui, |ui| {
                     let target = Vec2::splat((width - 24.0).clamp(96.0, 300.0));
+                    let entry_ref = entry.entry_ref();
                     let preview = self.assets.request_preview_at_size(
                         ui.ctx(),
-                        &entry.entry_ref(),
+                        &entry_ref,
                         PreviewIntent::Focused,
                         target,
                     );
+                    // Text and folders have no picture, but contents.
+                    if matches!(preview, Preview::Fallback)
+                        && let Some(contents) =
+                            super::contents::of_entry(&entry_ref, view.show_hidden)
+                        && contents.show(ui, target.y)
+                    {
+                        return;
+                    }
                     render_preview(ui, &mut self.assets, &entry, preview, target);
                 });
                 ui::section(ui, "Information");

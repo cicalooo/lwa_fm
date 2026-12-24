@@ -126,6 +126,8 @@ pub struct ApplicationSettings {
     pub track_open_history: bool,
     /// Show the recently opened folders in the sidebar.
     pub show_recent_folders: bool,
+    /// Show how many items a folder holds in the Size column.
+    pub count_folder_items: bool,
     /// Show the Recycle Bin / Trash in the sidebar.
     pub show_trash: bool,
     /// Show how full each drive is under its sidebar row.
@@ -173,6 +175,7 @@ impl Default for ApplicationSettings {
             confirm_drop: false,
             track_open_history: true,
             show_recent_folders: true,
+            count_folder_items: true,
             show_trash: true,
             show_drive_capacity: true,
             notify_drive_changes: true,
@@ -587,6 +590,7 @@ impl ApplicationSettings {
         });
     }
 
+    #[allow(clippy::too_many_lines)]
     fn files_page(&mut self, ui: &mut Ui) {
         let mut view = ui
             .data_get_persisted::<DirectoryViewSettings>()
@@ -634,6 +638,16 @@ impl ApplicationSettings {
             );
         });
         apply_directory_defaults(ui, view, hidden, before);
+        ui::settings_group(ui, "Folders", |group| {
+            let title = "Count the items in folders";
+            group.row(
+                title,
+                Some("Shown in the Size column. Turn it off if a slow drive can't keep up."),
+                |ui| {
+                    ui::toggle_switch(ui, &mut self.count_folder_items, title);
+                },
+            );
+        });
         ui::settings_group(ui, "Confirmations", |group| {
             let title = format!("Ask before moving items to the {}", trash_bin::LABEL);
             group.row(
@@ -782,6 +796,7 @@ impl ApplicationSettings {
                 self.collapsed_sections = defaults.collapsed_sections;
             }
             SettingsCategory::Files => {
+                self.count_folder_items = defaults.count_folder_items;
                 self.confirm_trash = defaults.confirm_trash;
                 self.confirm_drop = defaults.confirm_drop;
                 self.track_open_history = defaults.track_open_history;

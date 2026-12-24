@@ -394,3 +394,20 @@ fn closing_waits_for_file_operations() {
     session.harness.state_mut().file_ops.running.clear();
     assert!(session.harness.state_mut().may_quit());
 }
+
+#[test]
+fn quick_look_shows_text_and_what_folders_hold() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("look", &["folder/inside.txt", "folder/more/", "notes.md"]);
+    session.select(&["notes.md"]);
+    session.press(Modifiers::NONE, Key::Space);
+    // The test files hold their own names.
+    wait(&mut session.harness, "the text", |harness| {
+        harness.query_all_by_label("notes.md").count() >= 2
+    });
+    session.press(Modifiers::NONE, Key::ArrowUp);
+    wait(&mut session.harness, "the folder's items", |harness| {
+        harness.query_by_label("1 folder, 1 file").is_some()
+            && harness.query_by_label("inside.txt").is_some()
+    });
+}

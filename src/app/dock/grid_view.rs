@@ -116,6 +116,7 @@ impl MyTabViewer<'_> {
             return;
         };
         self.show_full_paths = tab.is_searching() || tab.deep_or_multiple_paths();
+        self.show_hidden = tab.show_hidden;
         let entries_len = tab.visible_entries.len();
         let row_count = entries_len.div_ceil(columns);
         // `show_rows` puts each row `item_spacing.y` below the previous one.
@@ -369,7 +370,16 @@ impl MyTabViewer<'_> {
             return (!shown.is_empty())
                 .then(|| text_fit::fit_path_start(ui, &shown, &font, color, width));
         }
-        if !entry.is_file() || entry.is_package() {
+        if !entry.is_file() {
+            let count = self
+                .count_folder_items
+                .then(|| crate::app::contents::folder_count(entry, self.show_hidden))
+                .flatten()?;
+            let galley =
+                text_fit::label(ui, &("tile_items", &count), || count.clone(), &font, color);
+            return Some(text_fit::fit_single_line(ui, galley, width, 0));
+        }
+        if entry.is_package() {
             return None;
         }
         let size = entry.meta.size;

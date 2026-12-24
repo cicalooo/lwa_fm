@@ -29,6 +29,7 @@ mod central_panel;
 pub mod command_palette;
 pub mod commands;
 mod conflicts;
+mod contents;
 #[cfg(not(test))]
 pub mod database;
 pub mod dir_handling;
@@ -1596,6 +1597,7 @@ impl App {
         let takes_keys =
             self.display_modal.is_none() && !window.sidebar_overlay && !window.inspector_overlay;
         self.tabs.focused = takes_keys;
+        self.tabs.count_folder_items = self.settings.count_folder_items;
         self.tabs.reconcile_selection();
         if takes_keys {
             for command in keymap::pressed(ctx) {

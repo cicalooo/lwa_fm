@@ -166,6 +166,8 @@ pub struct Workspace {
     retired: Vec<TabData>,
     /// The current window's file view takes keyboard input.
     pub focused: bool,
+    /// The Size column says how many items a folder holds; from the settings.
+    pub count_folder_items: bool,
     /// Items cut to the clipboard; drawn dimmed until pasted or replaced.
     pub cut: Arc<std::collections::HashSet<PathBuf>>,
     /// Folders of recently closed tabs, newest last, for "Reopen closed tab".
@@ -188,6 +190,7 @@ impl Workspace {
             current: WindowId::MAIN,
             retired: Vec::new(),
             focused: false,
+            count_folder_items: false,
             cut: Arc::default(),
             closed: Vec::new(),
             removable_drives: Vec::new(),
@@ -604,6 +607,8 @@ impl Workspace {
             cut: Arc::clone(&self.cut),
             tab_requests: TabRequests::default(),
             show_full_paths: false,
+            count_folder_items: self.count_folder_items,
+            show_hidden: false,
             split,
         };
         ui.spacing_mut().item_spacing = [0.0, 0.0].into();

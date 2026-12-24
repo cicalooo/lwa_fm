@@ -950,6 +950,10 @@ pub struct MyTabViewer<'a> {
     tab_requests: TabRequests,
     /// Grid tooltips show full paths (search results can share names).
     show_full_paths: bool,
+    /// The Size column says how many items a folder holds.
+    count_folder_items: bool,
+    /// Whether the view being drawn shows hidden items.
+    show_hidden: bool,
     /// The window has more than one pane.
     split: bool,
 }

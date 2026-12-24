@@ -28,6 +28,10 @@ impl MyTabViewer<'_> {
         let preview =
             self.assets
                 .request_preview_at_size(ctx, &entry, PreviewIntent::Focused, target);
+        // Files and folders without a picture show what is in them.
+        let contents = matches!(preview, Preview::Fallback)
+            .then(|| crate::app::contents::of_entry(&entry, tab.show_hidden))
+            .flatten();
         let name = entry.file_name.to_owned();
         let path = entry.full_path_string();
         let mut close = false;
@@ -79,11 +83,17 @@ impl MyTabViewer<'_> {
                             // Behind a dialog, which will be closed to see this.
                             Preview::Paused => {}
                             Preview::Fallback => {
-                                ui.label(if entry_is_dir(tab, row) {
-                                    "This is a folder. Press Enter to open it."
-                                } else {
-                                    "No preview for this type of file."
+                                let shown = contents.is_some_and(|contents| {
+                                    ui.set_min_width(target.x);
+                                    contents.show(ui, target.y)
                                 });
+                                if !shown {
+                                    ui.label(if entry_is_dir(tab, row) {
+                                        "This is a folder. Press Enter to open it."
+                                    } else {
+                                        "No preview for this type of file."
+                                    });
+                                }
                             }
                         }
                         ui.add_space(8.0);

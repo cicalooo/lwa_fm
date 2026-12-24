@@ -63,6 +63,7 @@ struct CellContext<'a> {
     font: FontId,
     text: Color32,
     weak: Color32,
+    show_hidden: bool,
 }
 
 impl MyTabViewer<'_> {
@@ -100,6 +101,7 @@ impl MyTabViewer<'_> {
             font: FontId::default(),
             text: ui.visuals().text_color(),
             weak: ui.visuals().weak_text_color(),
+            show_hidden: tab.show_hidden,
         };
         let row_height = egui_mev_theme::Metrics::of(ui).row_height;
         let mut columns: ListColumns = ui.data_get_persisted().unwrap_or_default();
@@ -590,6 +592,18 @@ impl MyTabViewer<'_> {
                     {
                         paint_text(ui, galley, column.right_aligned(), cells.weak);
                     }
+                } else if !val.is_file()
+                    && self.count_folder_items
+                    && let Some(count) = crate::app::contents::folder_count(val, cells.show_hidden)
+                {
+                    let galley = text_fit::label(
+                        ui,
+                        &("folder_items", &count),
+                        || count.clone(),
+                        &cells.font,
+                        cells.weak,
+                    );
+                    paint_text(ui, galley, column.right_aligned(), cells.weak);
                 }
             }
         }
