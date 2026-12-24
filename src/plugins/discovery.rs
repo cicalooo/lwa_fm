@@ -10,6 +10,23 @@ use std::sync::Arc;
 /// Plugins shipped inside the app: (folder, [(relative path, source)]).
 const BUNDLED: &[(&str, &[(&str, &str)])] = &[
     (
+        "io.github.cicalooo.archives",
+        &[
+            (
+                "plugin.toml",
+                include_str!("../../plugins/io.github.cicalooo.archives/plugin.toml"),
+            ),
+            (
+                "main.lua",
+                include_str!("../../plugins/io.github.cicalooo.archives/main.lua"),
+            ),
+            (
+                "lib/tools.lua",
+                include_str!("../../plugins/io.github.cicalooo.archives/lib/tools.lua"),
+            ),
+        ],
+    ),
+    (
         "io.github.leinnan.git",
         &[
             (

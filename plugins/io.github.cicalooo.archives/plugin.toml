@@ -1,0 +1,36 @@
+api_version = 1
+id = "io.github.cicalooo.archives"
+name = "Archives"
+version = "1.0.0"
+author = "DirFleet"
+description = "Extracts archives without making a mess of the folder, and packs files into ZIP, 7z or tar."
+# Whichever is there: Windows and macOS come with a tar that reads and writes
+# everything here, Linux has different ones.
+permissions = [
+  "fs.read",
+  "fs.write",
+  "process:tar",
+  "process:bsdtar",
+  "process:7z",
+  "process:7zz",
+  "process:unzip",
+  "process:zip",
+]
+
+[[action]]
+id = "extract"
+title = "Extract here"
+icon = "archive-restore"
+context_menu = "entry"
+targets = { kind = "files", ext = ["zip", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "gz", "bz2", "xz", "zst", "iso", "cab", "jar", "cbz", "cbr"] }
+mode = "job"
+per_item = true
+
+[[action]]
+id = "pack"
+title = "Compress…"
+icon = "archive"
+context_menu = "entry"
+targets = { kind = "any" }
+form = "dynamic"
+mode = "job"

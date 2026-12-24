@@ -10,6 +10,8 @@
 //! See `docs/plugins.md` for the plugin author's view.
 
 mod api;
+#[cfg(all(test, unix))]
+mod archive_tests;
 mod discovery;
 pub mod form;
 pub mod host;
