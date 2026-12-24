@@ -468,6 +468,8 @@ pub struct ViewState {
     /// Grid tiles when last drawn: left edge of the first column, tile
     /// size and the gaps between tiles. For hit-testing drag selection.
     pub tiles: Option<GridGeometry>,
+    /// Where the names of the drawn rows are, for renaming in place.
+    pub name_rects: Vec<(usize, egui::Rect)>,
     /// The folder shown when last drawn: a new one starts at the top.
     shown_path: Option<CurrentPath>,
     /// Where to scroll once the listing has loaded (Back / Forward).
@@ -616,6 +618,14 @@ impl TabData {
             self.selection.set_cursor(row);
         }
         self.selection.truncate(self.visible_entries.len());
+    }
+
+    /// Selects exactly `rows` from outside the list, which only remembers the
+    /// selection it drew: the reload after a dialog would bring that back.
+    pub(crate) fn select_rows(&mut self, rows: impl IntoIterator<Item = usize>) {
+        self.selection.set_rows(rows);
+        self.selection.just_changed = true;
+        self.remember_selection();
     }
 
     fn remember_selection(&mut self) {

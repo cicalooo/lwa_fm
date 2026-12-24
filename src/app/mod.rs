@@ -1580,7 +1580,8 @@ impl App {
     pub(crate) fn render_browser(&mut self, root: &mut egui::Ui) {
         let ctx = &root.ctx().clone();
         self.settings.appearance.apply(ctx);
-        if self.display_modal.is_some() {
+        // Renaming in place leaves the names around the field readable.
+        if self.display_modal.is_some() && !self.renaming_in_place() {
             root.disable();
         }
         // The file view takes keyboard input unless a dialog or overlay is

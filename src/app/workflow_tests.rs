@@ -113,6 +113,12 @@ impl Session {
         }
     }
 
+    /// Replaces what is selected in the focused text field.
+    fn fill_in(&mut self, text: &str) {
+        self.harness.event(Event::Text(text.to_owned()));
+        settle(&mut self.harness);
+    }
+
     fn press(&mut self, modifiers: Modifiers, key: Key) {
         self.harness.key_press_modifiers(modifiers, key);
         settle(&mut self.harness);
@@ -169,6 +175,65 @@ fn every_letter_and_a_space_jump_to_names() {
     }
     session.type_text(" ");
     assert!(session.tab().quick_look, "on its own it previews");
+}
+
+#[test]
+fn renaming_happens_in_place_and_tab_goes_on() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("rename", &["a.txt", "b.txt", "c.txt"]);
+    session.select(&["a.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename));
+    let field = session.harness.get_by_label("New name").rect();
+    let row = session.tab().view.name_rects[0].1;
+    assert!(
+        (field.top() - row.top()).abs() < 2.0 && (field.left() - row.left()).abs() < 2.0,
+        "the field at {field:?} is over the name at {row:?}"
+    );
+    // The name is selected without its extension.
+    session.fill_in("first");
+    session.press(Modifiers::NONE, Key::Tab);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename), "on to b.txt");
+    session.fill_in("second");
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    assert_eq!(session.modal(), None);
+    assert_eq!(session.names(), ["c.txt", "first.txt", "second.txt"]);
+    assert_eq!(session.read("second.txt"), "b.txt");
+    assert_eq!(session.selected(), ["second.txt"]);
+
+    // A name that is taken keeps the field open; Esc gives up.
+    session.press(Modifiers::NONE, Key::F2);
+    session.fill_in("first");
+    session.press(Modifiers::NONE, Key::Enter);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename));
+    let _ = session
+        .harness
+        .get_by_label("An item with this name already exists.");
+    session.press(Modifiers::NONE, Key::Escape);
+    assert_eq!(session.modal(), None);
+    assert_eq!(session.names(), ["c.txt", "first.txt", "second.txt"]);
+}
+
+#[test]
+fn a_click_elsewhere_finishes_renaming_in_the_grid() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("rename_grid", &["old.txt", "other.txt"]);
+    session.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Num2);
+    session.loaded();
+    session.select(&["old.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    let field = session.harness.get_by_label("New name").rect();
+    session.fill_in("new");
+    let elsewhere = field.right_bottom() + egui::vec2(150.0, 200.0);
+    session.harness.hover_at(elsewhere);
+    session.harness.drag_at(elsewhere);
+    session.harness.step();
+    session.harness.drop_at(elsewhere);
+    settle(&mut session.harness);
+    session.loaded();
+    assert_eq!(session.modal(), None);
+    assert_eq!(session.names(), ["new.txt", "other.txt"]);
 }
 
 #[cfg(unix)]

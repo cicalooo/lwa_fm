@@ -33,6 +33,8 @@ use std::sync::Arc;
 /// Inset of the rounded hover/selection highlight from the row's ends.
 const ROW_HIGHLIGHT_INSET: f32 = 4.0;
 const ROW_HIGHLIGHT_RADIUS: u8 = 4;
+/// Largest an icon gets in a row.
+const LIST_ICON_SIZE: f32 = 24.0;
 
 /// The layers of a row's background: zebra stripe, highlight, and the line
 /// over the first file after the folders.
@@ -140,6 +142,11 @@ impl MyTabViewer<'_> {
         // (scroll offset, header height, full rows on screen, row pitch,
         // viewport, rows area), measured from the first drawn row.
         let mut measured: Option<(f32, f32, usize, f32, f32, egui::Rect)> = None;
+        let mut name_rects = Vec::new();
+        // The name starts after the icon.
+        let name_offset = CELL_PADDING
+            + self.assets.icon_size().render_px().min(LIST_ICON_SIZE)
+            + ui.spacing().item_spacing.x;
 
         tui(ui, Id::unique("file_grid").with(tab.id))
             .reserve_available_space()
@@ -270,6 +277,11 @@ impl MyTabViewer<'_> {
                                         )
                                         .background;
                                 row_rect = row_rect.union(cell_rect);
+                                if column == Column::Name {
+                                    let mut rect = cell_rect;
+                                    rect.min.x += name_offset - 4.0;
+                                    name_rects.push((row_index, rect));
+                                }
                             }
 
                             // ── Row interaction sense (full row) ──────────
@@ -444,6 +456,7 @@ impl MyTabViewer<'_> {
             tab.view.rows_area = Some(rows_area);
             tab.view.columns = 1;
         }
+        tab.view.name_rects = name_rects;
 
         let columns_before = columns.clone();
         if let Some((column, width)) = events.resize {
@@ -585,7 +598,7 @@ impl MyTabViewer<'_> {
     fn name_cell(&mut self, ui: &mut Ui, val: &EntryRef<'_>, cells: &CellContext<'_>) {
         #[cfg(feature = "profiling")]
         puffin::profile_scope!("lwa_fm::MyTabViewer::ui::table_body::first_column");
-        let render_sz = self.assets.icon_size().render_px().min(24.0);
+        let render_sz = self.assets.icon_size().render_px().min(LIST_ICON_SIZE);
         ui.with_layout(Layout::left_to_right(egui::Align::Center), |ui| {
             if let Some(texture) = self.assets.request_entry_texture(val) {
                 ui.add(egui::Image::new(&texture).fit_to_exact_size(Vec2::splat(render_sz)));

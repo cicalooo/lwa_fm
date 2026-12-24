@@ -206,6 +206,7 @@ pub const VIEW_KEYS: &[(&str, &str)] = &[
     ("Ctrl + movement", "Move without selecting"),
     ("Ctrl+Space", "Toggle the focused item"),
     ("Space", "Quick Look: preview the focused item"),
+    ("Tab, while renaming", "Rename the next item"),
     ("Ctrl+A", "Select all"),
     ("Ctrl+Shift+I", "Invert selection"),
     ("Esc", "Clear the selection"),

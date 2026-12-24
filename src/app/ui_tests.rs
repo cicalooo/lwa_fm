@@ -443,7 +443,18 @@ fn selection_follows_paths_across_sort_filter_and_deletion() {
         app.inspector_view(&ctx).expect("view").paths,
         vec![selected_path]
     );
-    app.tabs.get_tab_by_id(id).expect("tab").visible_entries = vec![0, 3];
+    // A dialog selects after the list was drawn, and closing it reads the
+    // folder again before the next time.
+    app.tabs.get_tab_by_id(id).expect("tab").select_rows([0]);
+    let selected_path = app.inspector_view(&ctx).expect("view").paths[0].clone();
+    let tab = app.tabs.get_tab_by_id(id).expect("tab");
+    tab.visible_entries.rotate_left(1);
+    app.tabs.reconcile_selection();
+    assert_eq!(
+        app.inspector_view(&ctx).expect("view").paths,
+        vec![selected_path]
+    );
+    app.tabs.get_tab_by_id(id).expect("tab").visible_entries = vec![0, 1];
     app.tabs.reconcile_selection();
     assert_eq!(app.inspector_view(&ctx).expect("view").paths.len(), 0);
 }

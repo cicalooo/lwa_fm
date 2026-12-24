@@ -69,6 +69,15 @@ impl GridMetrics {
             info_line,
         }
     }
+
+    /// Where the name is in the tile drawn at `tile`.
+    fn name_rect(&self, tile: egui::Rect) -> egui::Rect {
+        let top = tile.top() + GRID_TILE_PADDING + self.preview.y + PREVIEW_NAME_GAP;
+        egui::Rect::from_min_max(
+            egui::pos2(tile.left() + 4.0, top),
+            egui::pos2(tile.right() - 4.0, top + self.line_height),
+        )
+    }
 }
 
 /// How a tile is drawn this frame.
@@ -143,6 +152,7 @@ impl MyTabViewer<'_> {
             None => {}
         }
         let mut grid_left = None;
+        let mut name_rects = Vec::new();
         let output = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(TILE_GAP);
@@ -192,6 +202,7 @@ impl MyTabViewer<'_> {
                                 } else {
                                     draw(ui)
                                 };
+                                name_rects.push((row_index, metrics.name_rect(response.rect)));
                                 row_results.push(RowResult {
                                     row_index,
                                     response,
@@ -203,6 +214,7 @@ impl MyTabViewer<'_> {
                 })
             })
             .inner;
+        tab.view.name_rects = name_rects;
         tab.view.scroll_y = output.state.clamped_offset().y;
         tab.view.row_pitch = row_pitch;
         tab.view.row_gap = TILE_GAP;
