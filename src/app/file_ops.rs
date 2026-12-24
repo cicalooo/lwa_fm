@@ -865,10 +865,25 @@ impl App {
         }
         egui::DragAndDrop::clear_payload(ctx);
         let paths: Vec<PathBuf> = payload.0.iter().filter(|p| p.exists()).cloned().collect();
-        if let Err(error) = crate::native_drag::start(&paths) {
-            toast!(Error, "Could not drag the files: {error}");
+        match crate::native_drag::start(&paths) {
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Ok(()) => Self::let_go_of_pointer(ctx),
+            #[cfg(not(all(unix, not(target_os = "macos"))))]
+            Ok(()) => {}
+            Err(error) => {
+                toast!(Error, "Could not drag the files: {error}");
+            }
         }
         ctx.request_repaint();
+    }
+
+    /// Forgets the held button once the desktop has taken over a drag. A Wayland
+    /// compositor keeps the release that ends it, so egui would go on thinking
+    /// the button is down and miss the next press.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn let_go_of_pointer(ctx: &Context) {
+        ctx.stop_dragging();
+        ctx.input_mut(|i| i.pointer = egui::PointerState::default());
     }
 
     /// A small label next to the pointer while items are dragged in the app.
@@ -1447,6 +1462,44 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{already_in, drop_moves, paths_as_text};
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_second_drag_can_start_after_one_left_the_window() {
+        let ctx = egui::Context::default();
+        let on_row = egui::pos2(20.0, 20.0);
+        let press = egui::Event::PointerButton {
+            pos: on_row,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let drag_starts = |events: Vec<egui::Event>| {
+            let mut started = false;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::splat(200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let row = ui.allocate_response(egui::Vec2::splat(100.0), egui::Sense::drag());
+                started = row.drag_started();
+            });
+            output.textures_delta.clear();
+            started
+        };
+        drag_starts(vec![egui::Event::PointerMoved(on_row)]);
+        assert!(drag_starts(vec![press.clone()]));
+        drag_starts(vec![egui::Event::PointerGone]);
+
+        crate::app::App::let_go_of_pointer(&ctx);
+
+        drag_starts(vec![egui::Event::PointerMoved(on_row)]);
+        assert!(drag_starts(vec![press]));
+    }
 
     /// Files dropped from another app onto the pane that already holds them
     /// must not fall through to the active pane.
