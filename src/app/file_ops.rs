@@ -425,6 +425,19 @@ impl App {
         }
     }
 
+    /// Copies or moves the selection into the folder the other pane shows.
+    pub(crate) fn transfer_to_other_pane(&mut self, ctx: &Context, moving: bool) {
+        let srcs = self.selected_paths();
+        let Some(dst) = self.tabs.other_pane_folder() else {
+            toast!(
+                Info,
+                "Split the window (Ctrl+\\) to have another pane to put items in."
+            );
+            return;
+        };
+        self.transfer(ctx, srcs, dst, moving);
+    }
+
     /// Items dropped onto a folder: asks first, unless turned off in settings.
     pub(crate) fn drop_transfer(
         &mut self,

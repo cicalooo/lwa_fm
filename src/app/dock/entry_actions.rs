@@ -26,6 +26,8 @@ struct EntryMenu<'a, 'e> {
     paths: &'a [PathBuf],
     single: bool,
     is_dir: bool,
+    /// The window has another pane.
+    split: bool,
 }
 
 impl EntryMenu<'_, '_> {
@@ -105,10 +107,10 @@ impl EntryMenu<'_, '_> {
         }
         ui.menu_button("More", |ui| {
             ui.menu_button("Move to", |ui| {
-                transfer_menu(ui, targets, self.paths, true);
+                transfer_menu(ui, targets, self.paths, true, self.split);
             });
             ui.menu_button("Copy to", |ui| {
-                transfer_menu(ui, targets, self.paths, false);
+                transfer_menu(ui, targets, self.paths, false, self.split);
             });
             keymap::menu_button(ui, Command::Duplicate);
             keymap::menu_button(ui, Command::CopyAsPath);
@@ -243,6 +245,7 @@ impl MyTabViewer<'_> {
                     entry: val,
                     single: paths.len() == 1,
                     is_dir: !val.is_file(),
+                    split: self.split,
                     paths: &paths,
                 };
                 let current = tab.current_path.single_path();
@@ -452,8 +455,16 @@ impl MyTabViewer<'_> {
     }
 }
 
-fn transfer_menu(ui: &mut Ui, targets: &[PathBuf], paths: &[PathBuf], moving: bool) {
+fn transfer_menu(ui: &mut Ui, targets: &[PathBuf], paths: &[PathBuf], moving: bool, split: bool) {
     crate::app::menus::compact_menu(ui, |ui| {
+        if split {
+            let command = if moving {
+                Command::MoveToOtherPane
+            } else {
+                Command::CopyToOtherPane
+            };
+            keymap::menu_button_labeled(ui, command, "Other pane", true);
+        }
         if ui.button("Choose folder…").clicked() {
             ActionToPerform::ChooseTransferTarget {
                 srcs: paths.to_vec(),

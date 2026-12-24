@@ -499,6 +499,35 @@ impl Workspace {
         self.window_mut().ensure_focus();
     }
 
+    /// The pane after the focused one and the tab it shows, when the window is
+    /// split.
+    fn other_pane(&mut self) -> Option<(egui_dock::NodePath, TabId)> {
+        self.window_mut().ensure_focus();
+        let dock = &self.window().dock_state;
+        let panes: Vec<(egui_dock::NodePath, TabId)> = dock
+            .iter_leaves()
+            .filter_map(|(path, leaf)| Some((path, *leaf.tabs().get(leaf.active.0)?)))
+            .collect();
+        let focused = dock.focused_leaf();
+        let current = panes.iter().position(|(path, _)| Some(*path) == focused)?;
+        (panes.len() > 1).then(|| panes[(current + 1) % panes.len()])
+    }
+
+    /// The folder shown in the other pane.
+    pub fn other_pane_folder(&mut self) -> Option<PathBuf> {
+        let (_, tab) = self.other_pane()?;
+        self.tabs.get(&tab)?.current_path.single_path()
+    }
+
+    /// Moves the keyboard to the other pane.
+    pub fn focus_other_pane(&mut self) {
+        if let Some((path, _)) = self.other_pane() {
+            self.window_mut()
+                .dock_state
+                .set_focused_node_and_surface(path);
+        }
+    }
+
     /// Title for the current OS window: `<folder> — DirFleet`.
     pub fn active_title(&self) -> String {
         let window = self.window();
@@ -558,6 +587,7 @@ impl Workspace {
         let Some(active_tab) = self.get_current_index() else {
             return;
         };
+        let split = self.is_split();
         let index = self.window_index(self.current).unwrap_or(0);
         let window = &mut self.windows[index];
         let tabs_len = window.tab_count();
@@ -574,6 +604,7 @@ impl Workspace {
             cut: Arc::clone(&self.cut),
             tab_requests: TabRequests::default(),
             show_full_paths: false,
+            split,
         };
         ui.spacing_mut().item_spacing = [0.0, 0.0].into();
         DockArea::new(&mut window.dock_state)

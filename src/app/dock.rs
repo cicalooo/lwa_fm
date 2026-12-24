@@ -940,6 +940,8 @@ pub struct MyTabViewer<'a> {
     tab_requests: TabRequests,
     /// Grid tooltips show full paths (search results can share names).
     show_full_paths: bool,
+    /// The window has more than one pane.
+    split: bool,
 }
 
 /// Tab-bar actions that change the dock layout, which can't be done while

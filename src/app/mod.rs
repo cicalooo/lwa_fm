@@ -1358,6 +1358,8 @@ impl App {
                 | Command::Copy
                 | Command::Paste
                 | Command::PasteLink
+                | Command::CopyToOtherPane
+                | Command::MoveToOtherPane
                 | Command::Checksum
                 | Command::CopyAsPath => return,
                 _ => {}
@@ -1493,6 +1495,9 @@ impl App {
                 ActionToPerform::ViewSettingsChanged(DataSource::Local).schedule();
             }
             Command::ToggleSplitPane => self.tabs.toggle_split_pane(),
+            Command::SwitchPane => self.tabs.focus_other_pane(),
+            Command::CopyToOtherPane => self.transfer_to_other_pane(ctx, false),
+            Command::MoveToOtherPane => self.transfer_to_other_pane(ctx, true),
             Command::OpenInTerminal => {
                 if let Some(path) = self.tabs.get_current_path() {
                     ActionToPerform::OpenInTerminal(path).schedule();

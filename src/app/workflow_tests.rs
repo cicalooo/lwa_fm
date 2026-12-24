@@ -273,6 +273,34 @@ fn what_an_operation_made_is_selected() {
 }
 
 #[test]
+fn items_go_to_the_other_pane() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("panes", &["left/a.txt", "left/b.txt", "right/"]);
+    let folder = |name: &str| CurrentPath::One(session.base.join(name));
+    let (left, right) = (folder("left"), folder("right"));
+    TabAction::ChangePaths(left).schedule_active_tab();
+    session.loaded();
+    session.press(Modifiers::COMMAND, Key::Backslash);
+    session.loaded();
+    assert!(session.harness.state().tabs.is_split());
+    session.press(Modifiers::NONE, Key::F6);
+    TabAction::ChangePaths(right).schedule_active_tab();
+    session.loaded();
+    session.press(Modifiers::NONE, Key::F6);
+    assert_eq!(session.names(), ["a.txt", "b.txt"], "back in the left pane");
+
+    session.select(&["a.txt"]);
+    session.press(Modifiers::SHIFT, Key::F5);
+    session.loaded();
+    session.select(&["b.txt"]);
+    session.press(Modifiers::SHIFT, Key::F6);
+    session.loaded();
+    assert_eq!(session.names(), ["a.txt"]);
+    assert_eq!(session.read("right/a.txt"), "left/a.txt");
+    assert_eq!(session.read("right/b.txt"), "left/b.txt");
+}
+
+#[test]
 fn closing_waits_for_file_operations() {
     let _guard = egui_mev_test::snapshot_lock();
     let mut session = Session::new("quit", &["a.txt"]);
