@@ -160,6 +160,12 @@ wayland-client = "0.31"
 # Offers cut files in several formats at once; arboard already brings it in.
 wl-clipboard-rs = "0.9"
 wgpu = { version = "30", default-features = false, features = ["vulkan", "gles"] }
+# Talks to the FileTransfer portal; eframe's accessibility support already brings it in.
+zbus = "5"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+# Lets tests stand in for the portal without a session bus.
+zbus = { version = "5", features = ["p2p"] }
 
 [dev-dependencies]
 # Harnesses have no system font fallback, so the bundled symbols keep glyphs like the

@@ -11,6 +11,8 @@ mod clipboard;
 mod consts;
 pub mod data;
 mod drives;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod file_transfer;
 mod fileops;
 mod fs_enum;
 #[cfg(all(unix, not(target_os = "macos")))]

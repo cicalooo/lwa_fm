@@ -25,6 +25,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, 
 
 use crate::app::dock::WindowId;
 use crate::app::file_ops::{ExternalHover, PendingExternalDrop};
+use crate::file_transfer::{self, FileTransfer};
 use crate::linux_tools::parse_uri_list;
 
 const URI_LIST_MIME: &str = "text/uri-list";
@@ -222,7 +223,8 @@ fn request_repaint_all(ctx: &egui::Context) {
     }
 }
 
-/// Starts a Wayland drag offering `paths` as `text/uri-list`.
+/// Starts a Wayland drag offering `paths` as `text/uri-list`, and through the
+/// `FileTransfer` portal for sandboxed apps.
 pub fn start_drag(paths: &[PathBuf]) -> anyhow::Result<()> {
     let Some(Some(handle)) = WORKER.get() else {
         anyhow::bail!("Wayland drag-and-drop isn't available");
@@ -255,6 +257,47 @@ fn encode_uri_list(paths: &[PathBuf]) -> Vec<u8> {
         out.push_str("\r\n");
     }
     out.into_bytes()
+}
+
+/// What the receiving app reads for `mime` when files are dragged out.
+fn payload_for<'a>(mime: &str, uri_list: &'a [u8], transfer_key: Option<&'a str>) -> &'a [u8] {
+    match transfer_key {
+        Some(key) if mime == file_transfer::MIME => key.as_bytes(),
+        _ => uri_list,
+    }
+}
+
+/// The type to take a drop as, of those offered.
+fn drop_type(offered: &[String]) -> Option<&'static str> {
+    [URI_LIST_MIME, file_transfer::MIME]
+        .into_iter()
+        .find(|wanted| offered.iter().any(|mime| mime == wanted))
+}
+
+/// The dropped files: those `listed`, unless they aren't here. A sandboxed app
+/// can list paths only it has, while the portal knows where the files it
+/// `shared` really are. The portal isn't asked first because it swaps links for
+/// their targets.
+fn dropped_paths(
+    listed: Vec<PathBuf>,
+    shared: impl FnOnce() -> Option<Vec<PathBuf>>,
+) -> Vec<PathBuf> {
+    if !listed.is_empty() && listed.iter().all(|path| path.symlink_metadata().is_ok()) {
+        return listed;
+    }
+    shared().filter(|paths| !paths.is_empty()).unwrap_or(listed)
+}
+
+/// Reads what the app dragging `offer` has for `mime`. Blocks until it answers.
+fn receive(conn: &Connection, offer: &WlDataOffer, mime: &str) -> String {
+    let mut bytes = Vec::new();
+    if let Ok((mut reader, writer)) = std::io::pipe() {
+        offer.receive(mime.to_owned(), writer.as_fd());
+        drop(writer);
+        let _ = conn.flush();
+        let _ = reader.read_to_end(&mut bytes);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[allow(unsafe_code)]
@@ -307,6 +350,14 @@ struct OfferData {
     dropped: bool,
 }
 
+/// Files being dragged out of this app.
+struct DragSource {
+    source: WlDataSource,
+    uri_list: Vec<u8>,
+    /// Lets sandboxed apps open the files; ends with the drag.
+    transfer: Option<FileTransfer>,
+}
+
 struct ActiveOffer {
     id: ObjectId,
     surface_id: u32,
@@ -323,7 +374,7 @@ struct DndState {
     last_press_serial: Option<u32>,
     offers: HashMap<ObjectId, OfferData>,
     active_offer: Option<ActiveOffer>,
-    sources: HashMap<ObjectId, (WlDataSource, Vec<u8>)>,
+    sources: HashMap<ObjectId, DragSource>,
 }
 
 impl DndState {
@@ -353,8 +404,14 @@ impl DndState {
             log::warn!("Wayland drag skipped: no active pointer press");
             return;
         };
-        let payload = encode_uri_list(paths);
+        let transfer = file_transfer::portal()
+            .and_then(|portal| FileTransfer::share(portal, paths))
+            .inspect_err(|error| log::info!("Sandboxed apps may not open this drag: {error:#}"))
+            .ok();
         let source = self.ddm.create_data_source(qh, ());
+        if transfer.is_some() {
+            source.offer(file_transfer::MIME.to_owned());
+        }
         source.offer(URI_LIST_MIME.to_owned());
         source.offer(PLAIN_TEXT_MIME.to_owned());
         if source.version() >= 3 {
@@ -362,7 +419,14 @@ impl DndState {
         }
         self.data_device
             .start_drag(Some(&source), surface, None, serial);
-        self.sources.insert(source.id(), (source, payload));
+        self.sources.insert(
+            source.id(),
+            DragSource {
+                source,
+                uri_list: encode_uri_list(paths),
+                transfer,
+            },
+        );
     }
 
     fn finish_offer(&mut self, id: &ObjectId) {
@@ -612,11 +676,12 @@ impl Dispatch<WlDataSource, ()> for DndState {
     ) {
         let id = source.id();
         match event {
-            wl_data_source::Event::Send { fd, .. } => {
-                let Some((_, payload)) = state.sources.get(&id) else {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let Some(drag) = state.sources.get(&id) else {
                     return;
                 };
-                let bytes = payload.clone();
+                let key = drag.transfer.as_ref().map(FileTransfer::key);
+                let bytes = payload_for(&mime_type, &drag.uri_list, key).to_vec();
                 std::thread::spawn(move || {
                     let mut file = std::fs::File::from(fd);
                     let _ = file.write_all(&bytes);
@@ -628,8 +693,8 @@ impl Dispatch<WlDataSource, ()> for DndState {
                 request_repaint_all(&state.ctx);
             }
             wl_data_source::Event::DndFinished | wl_data_source::Event::Cancelled => {
-                if let Some((src, _)) = state.sources.remove(&id) {
-                    src.destroy();
+                if let Some(drag) = state.sources.remove(&id) {
+                    drag.source.destroy();
                 }
                 request_repaint_all(&state.ctx);
             }
@@ -677,9 +742,9 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                 let accepted = state
                     .offers
                     .get(&offer_id)
-                    .is_some_and(|data| data.mimes.iter().any(|mime| mime == URI_LIST_MIME));
-                if accepted {
-                    offer.accept(serial, Some(URI_LIST_MIME.to_owned()));
+                    .and_then(|data| drop_type(&data.mimes));
+                if let Some(mime) = accepted {
+                    offer.accept(serial, Some(mime.to_owned()));
                     if offer.version() >= 3 {
                         offer.set_actions(DndAction::Copy | DndAction::Move, DndAction::Copy);
                     }
@@ -734,22 +799,33 @@ impl Dispatch<WlDataDevice, ()> for DndState {
                     return;
                 };
                 data.dropped = true;
-                let Ok((mut reader, writer)) = std::io::pipe() else {
-                    state.finish_offer(&active.id);
-                    return;
-                };
                 let moving = data.selected_action == DndAction::Move;
-                data.offer.receive(URI_LIST_MIME.to_owned(), writer.as_fd());
-                drop(writer);
-                let _ = conn.flush();
+                let offer = data.offer.clone();
+                let offered = |wanted| data.mimes.iter().any(|mime| mime == wanted);
+                let (has_list, has_key) = (offered(URI_LIST_MIME), offered(file_transfer::MIME));
+                let conn = conn.clone();
                 let ctx = state.ctx.clone();
                 let offer_id = active.id;
                 let surface_id = active.surface_id;
                 let pos = active.pos;
                 std::thread::spawn(move || {
-                    let mut bytes = Vec::new();
-                    let _ = reader.read_to_end(&mut bytes);
-                    let paths = parse_uri_list(&String::from_utf8_lossy(&bytes));
+                    let listed = if has_list {
+                        parse_uri_list(&receive(&conn, &offer, URI_LIST_MIME))
+                    } else {
+                        Vec::new()
+                    };
+                    let paths = dropped_paths(listed, || {
+                        has_key
+                            .then(|| receive(&conn, &offer, file_transfer::MIME))
+                            .and_then(|key| {
+                                file_transfer::portal()
+                                    .and_then(|portal| file_transfer::retrieve(portal, &key))
+                                    .inspect_err(|error| {
+                                        log::warn!("The portal didn't share a drop: {error:#}");
+                                    })
+                                    .ok()
+                            })
+                    });
                     if !paths.is_empty() {
                         DROPS
                             .lock()
@@ -789,6 +865,44 @@ mod tests {
             parse_uri_list("# comment\r\n\r\nfile:///tmp/a%20b.txt\r\n"),
             vec![PathBuf::from("/tmp/a b.txt")]
         );
+    }
+
+    #[test]
+    fn only_the_portal_type_reads_the_transfer_key() {
+        let read = |mime, key| payload_for(mime, b"file:///a", key);
+        assert_eq!(read(file_transfer::MIME, Some("key")), b"key");
+        assert_eq!(read(URI_LIST_MIME, Some("key")), b"file:///a");
+        assert_eq!(read(PLAIN_TEXT_MIME, Some("key")), b"file:///a");
+        assert_eq!(read(URI_LIST_MIME, None), b"file:///a");
+    }
+
+    #[test]
+    fn takes_drops_from_apps_that_only_offer_the_portal_type() {
+        let offer = |mimes: &[&str]| mimes.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(
+            drop_type(&offer(&["text/html", file_transfer::MIME])),
+            Some(file_transfer::MIME)
+        );
+        assert_eq!(
+            drop_type(&offer(&[file_transfer::MIME, URI_LIST_MIME])),
+            Some(URI_LIST_MIME)
+        );
+        assert_eq!(drop_type(&offer(&["text/html"])), None);
+    }
+
+    #[test]
+    fn asks_the_portal_only_for_drops_whose_paths_do_not_exist_here() {
+        let here = vec![std::env::temp_dir()];
+        let sandboxed = vec![PathBuf::from("/lwa_fm/only/in/the/sandbox")];
+        let unasked = || panic!("listed paths exist");
+        assert_eq!(dropped_paths(here.clone(), unasked), here);
+        for listed in [&sandboxed, &Vec::new()] {
+            assert_eq!(dropped_paths(listed.clone(), || Some(here.clone())), here);
+        }
+        // Without an answer the listed paths are all there is to go on.
+        for answer in [None, Some(Vec::new())] {
+            assert_eq!(dropped_paths(sandboxed.clone(), || answer), sandboxed);
+        }
     }
 
     #[test]
