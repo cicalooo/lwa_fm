@@ -51,6 +51,8 @@ impl EntryMenu<'_, '_> {
                 );
             });
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.open_with_menu(ui, &path);
         #[cfg(any(windows, target_os = "macos"))]
         if self.single && !self.is_dir && ui.button("Open with…").clicked() {
             crate::shell::open_with(&path);
@@ -64,6 +66,37 @@ impl EntryMenu<'_, '_> {
             });
             ui.close();
         }
+    }
+
+    /// The installed apps that open the right-clicked item, the default first.
+    /// The whole selection is handed to the one chosen.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn open_with_menu(&self, ui: &mut Ui, path: &Path) {
+        ui.menu_button("Open with", |ui| {
+            crate::app::menus::compact_menu(ui, |ui| {
+                let apps = crate::shell::open_with::apps_for(path);
+                if apps.is_empty() {
+                    ui.weak("No installed app opens this type of item");
+                }
+                for app in apps.iter() {
+                    if ui.button(&app.name).clicked() {
+                        let files: Vec<PathBuf> = self
+                            .paths
+                            .iter()
+                            .map(|path| crate::helper::on_disk(path).into_owned())
+                            .collect();
+                        if let Err(error) = app.open(&files) {
+                            toast!(Error, "Could not start {}: {error}", app.name);
+                        } else {
+                            for path in self.paths.iter().filter(|path| path.is_file()) {
+                                crate::app::open_history::opened(path);
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+            });
+        });
     }
 
     /// The everyday edits, which also have shortcuts.

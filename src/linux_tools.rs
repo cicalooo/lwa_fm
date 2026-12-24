@@ -1,6 +1,8 @@
 //! Linux/KDE desktop integration: file URIs, `FileManager1` D-Bus reveal,
 //! properties dialogs, portal/KDE accent color, and terminal launching.
 
+pub mod open_with;
+
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
@@ -93,6 +95,17 @@ const fn hex_value(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
+}
+
+/// Whether a file with an unknown name starts out as text.
+fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut start = [0; 512];
+    // Opening a pipe would wait for someone to write to it.
+    path.is_file()
+        && std::fs::File::open(path)
+            .and_then(|mut file| file.read(&mut start))
+            .is_ok_and(|read| !start[..read].contains(&0))
 }
 
 fn absolute_path(path: &Path) -> PathBuf {
