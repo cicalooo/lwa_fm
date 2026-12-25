@@ -171,6 +171,33 @@ pub struct Run<'a> {
     pub output_limit: usize,
     /// Called with each stdout line, on the calling thread, as it arrives.
     pub on_line: Option<&'a mut dyn FnMut(&str)>,
+    /// Called with each new percentage that stdout shows within a line.
+    pub on_percent: Option<&'a mut dyn FnMut(u8)>,
+}
+
+/// What a program wrote to stdout.
+enum Said {
+    Line(String),
+    Percent(u8),
+}
+
+/// The percentage `text` ends with, give or take what is being worked on.
+/// Archivers write one over the other: "\x08\x08\x08\x08 42%".
+fn last_percent(text: &[u8]) -> Option<u8> {
+    let text = &text[text.len().saturating_sub(256)..];
+    let end = text.iter().rposition(|&byte| byte == b'%')?;
+    let digits = text[..end]
+        .iter()
+        .rev()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let (before, number) = text[..end].split_at(end - digits);
+    // Otherwise it is part of a word, such as a file's name.
+    if !matches!(before.last(), None | Some(b' ' | b'\r' | b'\x08')) {
+        return None;
+    }
+    let percent = std::str::from_utf8(number).ok()?.parse().ok()?;
+    (percent <= 100).then_some(percent)
 }
 
 /// Runs `command` to the end, streaming stdout lines to `on_line`. The
@@ -183,6 +210,7 @@ pub fn run(command: &mut Command, options: Run<'_>) -> Result<Output, RunError> 
         stdin,
         output_limit,
         mut on_line,
+        mut on_percent,
     } = options;
     command
         .stdin(if stdin.is_some() {
@@ -214,19 +242,35 @@ pub fn run(command: &mut Command, options: Run<'_>) -> Result<Output, RunError> 
         tree.kill(&mut child);
         return Err(RunError::Spawn("no output pipes".into()));
     };
-    let (lines_tx, lines) = mpsc::channel::<String>();
+    let (lines_tx, lines) = mpsc::channel::<Said>();
     let output_reader = thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
-        while let Ok(count) = reader.read_until(b'\n', &mut line) {
-            if count == 0 {
-                break;
-            }
-            let text = String::from_utf8_lossy(&line)
-                .trim_end_matches(['\r', '\n'])
-                .to_owned();
-            line.clear();
-            if lines_tx.send(text).is_err() {
+        let mut percent = None;
+        loop {
+            let count = match reader.fill_buf() {
+                Ok(chunk) => {
+                    let end = chunk.iter().position(|&byte| byte == b'\n');
+                    let count = end.map_or(chunk.len(), |end| end + 1);
+                    line.extend_from_slice(&chunk[..count]);
+                    count
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => 0,
+            };
+            reader.consume(count);
+            let said = if line.ends_with(b"\n") || (count == 0 && !line.is_empty()) {
+                let text = String::from_utf8_lossy(&line)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_owned();
+                line.clear();
+                Some(Said::Line(text))
+            } else {
+                last_percent(&line)
+                    .filter(|&now| percent.replace(now) != Some(now))
+                    .map(Said::Percent)
+            };
+            if said.is_some_and(|said| lines_tx.send(said).is_err()) || count == 0 {
                 break;
             }
         }
@@ -251,7 +295,16 @@ pub fn run(command: &mut Command, options: Run<'_>) -> Result<Output, RunError> 
         String::from_utf8_lossy(&retained).into_owned()
     });
     let mut stdout = String::new();
-    let mut take_line = |line: String, stdout: &mut String| {
+    let mut take = |said: Said, stdout: &mut String| {
+        let line = match said {
+            Said::Line(line) => line,
+            Said::Percent(percent) => {
+                if let Some(on_percent) = on_percent.as_mut() {
+                    on_percent(percent);
+                }
+                return;
+            }
+        };
         if let Some(on_line) = on_line.as_mut() {
             on_line(&line);
         }
@@ -269,14 +322,14 @@ pub fn run(command: &mut Command, options: Run<'_>) -> Result<Output, RunError> 
             tree.kill(&mut child);
             break Err(RunError::Timeout);
         }
-        while let Ok(line) = lines.try_recv() {
-            take_line(line, &mut stdout);
+        while let Ok(said) = lines.try_recv() {
+            take(said, &mut stdout);
         }
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {
-                if let Ok(line) = lines.recv_timeout(Duration::from_millis(15)) {
-                    take_line(line, &mut stdout);
+                if let Ok(said) = lines.recv_timeout(Duration::from_millis(15)) {
+                    take(said, &mut stdout);
                 }
             }
             Err(error) => {
@@ -290,8 +343,8 @@ pub fn run(command: &mut Command, options: Run<'_>) -> Result<Output, RunError> 
     drop(tree);
     let grace_until = Instant::now() + READER_GRACE;
     let _ = join_reader(output_reader, grace_until);
-    while let Ok(line) = lines.try_recv() {
-        take_line(line, &mut stdout);
+    while let Ok(said) = lines.try_recv() {
+        take(said, &mut stdout);
     }
     let stderr = join_reader(error_reader, grace_until).unwrap_or_default();
     let status = status?;
@@ -331,12 +384,51 @@ mod tests {
                 stdin: None,
                 output_limit: 1024,
                 on_line: Some(&mut on_line),
+                on_percent: None,
             },
         )
         .expect("runs");
         assert_eq!(output.code, Some(3));
         assert_eq!(output.stdout, "one\ntwo\n");
         assert_eq!(seen, ["one", "two"]);
+    }
+
+    #[test]
+    fn percentages_are_the_ones_written_over_each_other() {
+        assert_eq!(
+            last_percent(b"Adding  f.bin \x08\x08\x08\x08 42%"),
+            Some(42)
+        );
+        assert_eq!(last_percent(b"\r 84% 2 + src/f3.bin"), Some(84));
+        assert_eq!(last_percent(b"100%"), Some(100));
+        assert_eq!(last_percent(b"Adding  sale50%.txt"), None);
+        assert_eq!(last_percent(b" 250%"), None);
+        assert_eq!(last_percent(b" %"), None);
+        assert_eq!(last_percent(b"nothing yet"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn percentages_arrive_before_their_line_ends() {
+        let cancel = AtomicBool::new(false);
+        let mut seen = Vec::new();
+        let mut on_percent = |percent: u8| seen.push(percent);
+        let output = run(
+            &mut shell(
+                r"printf 'f \b\b 10%%'; sleep 0.1; printf '\b\b\b 90%%'; sleep 0.1; echo ' OK'",
+            ),
+            Run {
+                cancel: &cancel,
+                deadline: None,
+                stdin: None,
+                output_limit: 1024,
+                on_line: None,
+                on_percent: Some(&mut on_percent),
+            },
+        )
+        .expect("runs");
+        assert_eq!(seen, [10, 90]);
+        assert!(output.stdout.ends_with("90% OK\n"), "{:?}", output.stdout);
     }
 
     #[test]
@@ -348,6 +440,7 @@ mod tests {
             stdin: None,
             output_limit: 1024,
             on_line: None,
+            on_percent: None,
         };
         assert!(matches!(
             run(&mut Command::new("dirfleet-no-such-program"), options()),

@@ -1,7 +1,7 @@
 api_version = 1
 id = "io.github.cicalooo.archives"
 name = "Archives"
-version = "1.0.0"
+version = "1.1.0"
 author = "DirFleet"
 description = "Extracts archives without making a mess of the folder, and packs files into ZIP, 7z or tar."
 # Whichever is there: Windows and macOS come with a tar that reads and writes
@@ -9,6 +9,7 @@ description = "Extracts archives without making a mess of the folder, and packs 
 permissions = [
   "fs.read",
   "fs.write",
+  "process:unrar",
   "process:tar",
   "process:bsdtar",
   "process:7z",
@@ -25,6 +26,22 @@ context_menu = "entry"
 targets = { kind = "files", ext = ["zip", "7z", "rar", "tar", "tgz", "tbz2", "txz", "tzst", "gz", "bz2", "xz", "zst", "iso", "cab", "jar", "cbz", "cbr"] }
 mode = "job"
 per_item = true
+
+[[action]]
+id = "extract_locked"
+title = "Extract with password…"
+icon = "lock-open"
+context_menu = "entry"
+targets = { kind = "files", ext = ["zip", "7z", "rar", "cbz", "cbr"] }
+form = "static"
+mode = "job"
+per_item = true
+
+[[action.field]]
+id = "password"
+type = "text"
+label = "Password"
+required = true
 
 [[action]]
 id = "pack"

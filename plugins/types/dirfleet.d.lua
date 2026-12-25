@@ -79,6 +79,7 @@
 ---@field timeout number? Seconds. Default: 30 in quick handlers, none in jobs.
 ---@field stdin string?
 ---@field on_line fun(line: string)? Called with each line of output.
+---@field percent boolean? In jobs: the percentages the program prints ("42%") are the progress.
 ---@field output string? The file the program makes, exactly as in `args`. It is made under a temporary name and put in place when the exit code is 0.
 ---@field overwrite boolean? Let `output` replace an existing file; otherwise that is an error.
 

@@ -26,7 +26,7 @@ F1 lists every shortcut, and Ctrl+Shift+P finds every command and the folders yo
 - **Two panes.** Ctrl+\ splits the view, F6 switches panes, and Shift+F5 and Shift+F6 copy and move the selection to the other one.
 - **New files.** Files in your Templates folder show up in the New menu on Linux.
 - **Checksums.** "SHA-256 checksum" copies it, or compares it when the clipboard holds one already.
-- **Archives.** "Extract here" and "Compress…" come as a [plugin](docs/plugins.md#bundled-plugins).
+- **Archives.** "Extract here" and "Compress…" come as a [plugin](docs/plugins.md#bundled-plugins), and another one brings everything WinRAR's `rar` can do.
 
 ## Configuration
 

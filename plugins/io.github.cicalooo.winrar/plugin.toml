@@ -1,0 +1,45 @@
+api_version = 1
+id = "io.github.cicalooo.winrar"
+name = "WinRAR"
+version = "1.0.0"
+author = "DirFleet"
+description = "Makes, extracts, repairs and changes RAR archives with WinRAR's command line program, rar."
+# Rar.exe in WinRAR's folder on Windows, which has to be on PATH.
+permissions = ["fs.read", "fs.write", "process:rar"]
+
+[[action]]
+id = "create"
+title = "Add to RAR archive…"
+icon = "archive"
+context_menu = "entry"
+targets = { kind = "any" }
+form = "dynamic"
+mode = "job"
+
+[[action]]
+id = "extract"
+title = "Extract with WinRAR…"
+icon = "archive-restore"
+context_menu = "entry"
+targets = { kind = "files", ext = ["rar", "cbr", "sfx"] }
+form = "dynamic"
+mode = "job"
+per_item = true
+
+[[action]]
+id = "contents"
+title = "RAR contents"
+icon = "list"
+context_menu = "entry"
+targets = { kind = "files", max = 1, ext = ["rar", "cbr", "sfx"] }
+mode = "job"
+results = true
+
+[[action]]
+id = "tools"
+title = "RAR tools…"
+icon = "wrench"
+context_menu = "entry"
+targets = { kind = "files", max = 1, ext = ["rar", "cbr", "sfx"] }
+form = "dynamic"
+mode = "job"

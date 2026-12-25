@@ -24,7 +24,25 @@ function M.stem(name)
       return nil
     end
   end
-  return (name:gsub("%.[^.]+$", ""))
+  -- "photos.part1.rar" is "photos".
+  return (name:gsub("%.[^.]+$", ""):gsub("%.[Pp][Aa][Rr][Tt]%d+$", ""))
+end
+
+--- Whether this is a later part of an archive whose first part is there too,
+--- so that extracting the first one takes care of it.
+---@param names string[]
+function M.later_part(name, names)
+  local stem, number = name:lower():match("^(.*)%.part(%d+)%.rar$")
+  if not stem or tonumber(number) == 1 then
+    return false
+  end
+  for _, other in ipairs(names) do
+    local first, one = other:lower():match("^(.*)%.part(%d+)%.rar$")
+    if first == stem and tonumber(one) == 1 then
+      return true
+    end
+  end
+  return false
 end
 
 --- The one item everything in an archive is in, if there is one, from the
@@ -59,26 +77,36 @@ end
 ---@field cmd string
 ---@field probe string[] Arguments that only succeed when this is that program.
 ---@field expect string? What the answer has to contain.
----@field list fun(archive: string): string[]
----@field entries fun(stdout: string): string[]
----@field extract fun(archive: string, folder: string): string[]
----@field pack (fun(archive: string, names: string[], format: string): string[]?)?
+---@field reads table<string, boolean>? The extensions it reads, when not all.
+---@field passwords boolean? It asks for a password, which it reads from stdin.
+---@field percent boolean? It prints how far it is.
+---@field list fun(archive: string, password: string?): string[]
+---@field entries fun(lines: string[]): string[]
+---@field extract fun(archive: string, folder: string, password: string?): string[]
+---@field pack (fun(archive: string, names: string[], format: string, level: string?, password: string?): string[]?)?
 
-local function lines(text)
-  local found = {}
-  for line in text:gmatch("[^\r\n]+") do
-    found[#found + 1] = line
-  end
-  return found
+--- For programs that list one name per line.
+local function lines(all)
+  return all
 end
 
 local tar_flags = {
   zip = { "--format", "zip", "-cf" },
   ["7z"] = { "--format", "7zip", "-cf" },
   gz = { "-czf" },
-  xz = { "-cJf" },
+  -- On every core, or it takes ages.
+  xz = { "--options", "xz:threads=0", "-cJf" },
   zst = { "--zstd", "-cf" },
 }
+
+--- The number a program takes for a level; none for the usual one.
+local function level_number(level, format)
+  if level == "fast" then
+    return 1
+  elseif level == "best" then
+    return format == "zst" and 19 or 9
+  end
+end
 
 local function with_names(args, archive, names)
   local all = { table.unpack(args) }
@@ -102,8 +130,17 @@ local function libarchive(cmd)
     extract = function(archive, folder)
       return { "-xf", archive, "-C", folder }
     end,
-    pack = function(archive, names, format)
-      return with_names(tar_flags[format], archive, names)
+    pack = function(archive, names, format, level, password)
+      if password then
+        return nil
+      end
+      local args = { table.unpack(tar_flags[format]) }
+      local number = level_number(level, format)
+      if number then
+        table.insert(args, 1, "compression-level=" .. number)
+        table.insert(args, 1, "--options")
+      end
+      return with_names(args, archive, names)
     end,
   }
 end
@@ -112,29 +149,67 @@ local function seven_zip(cmd)
   return {
     cmd = cmd,
     probe = { "i" },
-    list = function(archive)
-      return { "l", "-ba", "-slt", "--", archive }
+    passwords = true,
+    percent = true,
+    -- Of a compressed tar it only takes off the compression.
+    reads = { zip = true, ["7z"] = true, rar = true, iso = true, cab = true, jar = true, cbz = true, cbr = true },
+    list = function(archive, password)
+      local args = { "l", "-ba", "-slt", "--", archive }
+      if not password then
+        table.insert(args, 2, "-p-")
+      end
+      return args
     end,
-    entries = function(stdout)
+    entries = function(all)
       local found = {}
-      for path in ("\n" .. stdout):gmatch("\nPath = ([^\r\n]+)") do
-        found[#found + 1] = path
+      for _, line in ipairs(all) do
+        found[#found + 1] = line:match("^Path = (.+)$")
       end
       return found
     end,
-    extract = function(archive, folder)
-      -- Never ask: there is nobody to answer.
-      return { "x", "-y", "-p-", "-o" .. folder, "--", archive }
+    extract = function(archive, folder, password)
+      local args = { "x", "-y", "-bsp1", "-o" .. folder, "--", archive }
+      if not password then
+        -- Never ask: there is nobody to answer.
+        table.insert(args, 2, "-p-")
+      end
+      return args
     end,
-    pack = function(archive, names, format)
+    pack = function(archive, names, format, level, password)
       if format ~= "zip" and format ~= "7z" then
         return nil
       end
-      local args = with_names({ "a", "-t" .. format, "-y" }, archive, names)
-      return args
+      -- Links stay links, as with tar.
+      local args = { "a", "-t" .. format, "-y", "-bsp1", "-snl" }
+      local number = level_number(level, format)
+      if number then
+        args[#args + 1] = "-mx=" .. number
+      end
+      if password then
+        args[#args + 1] = "-p"
+        -- The usual encryption of ZIP files is easy to break.
+        args[#args + 1] = format == "zip" and "-mem=AES256" or "-mhe=on"
+      end
+      return with_names(args, archive, names)
     end,
   }
 end
+
+--- RAR's own program, which reads what the others can't.
+local unrar = {
+  cmd = "unrar",
+  probe = { "-inul" },
+  passwords = true,
+  percent = true,
+  reads = { rar = true, cbr = true },
+  list = function(archive, password)
+    return { "lb", password and "-p" or "-p-", "--", archive }
+  end,
+  entries = lines,
+  extract = function(archive, folder, password)
+    return { "x", "-y", "-o-", "-idc", password and "-p" or "-p-", "--", archive, folder .. "/" }
+  end,
+}
 
 local unzip = {
   cmd = "unzip",
@@ -153,11 +228,13 @@ local zip = {
   cmd = "zip",
   probe = { "-v" },
   reads = {},
-  pack = function(archive, names, format)
-    if format ~= "zip" then
+  pack = function(archive, names, format, level, password)
+    if format ~= "zip" or password then
       return nil
     end
-    return with_names({ "-r", "-q" }, archive, names)
+    local number = level_number(level, format)
+    -- "-y" keeps links as links.
+    return with_names({ "-r", "-q", "-y", number and "-" .. number }, archive, names)
   end,
 }
 
@@ -183,23 +260,29 @@ local gnu_tar = {
   extract = function(archive, folder)
     return { "--force-local", "-xf", archive, "-C", folder }
   end,
-  pack = function(archive, names, format)
-    if format == "zip" or format == "7z" then
+  pack = function(archive, names, format, level, password)
+    local program = ({ gz = "gzip", xz = "xz -T0", zst = "zstd -T0" })[format]
+    if not program or password then
       return nil
     end
-    local args = { "--force-local", table.unpack(tar_flags[format]) }
-    return with_names(args, archive, names)
+    local number = level_number(level, format)
+    if number then
+      program = program .. " -" .. number
+    end
+    return with_names({ "--force-local", "-I", program, "-cf" }, archive, names)
   end,
 }
 
---- In the order they are tried.
+--- In the order they are tried: first those that use every core, take
+--- passwords and say how far they are.
 ---@type Tool[]
 M.tools = {
+  unrar,
+  seven_zip("7z"),
+  seven_zip("7zz"),
   libarchive("bsdtar"),
   libarchive("tar"),
   gnu_tar,
-  seven_zip("7z"),
-  seven_zip("7zz"),
   unzip,
   zip,
 }
@@ -219,12 +302,19 @@ local function installed(index, tool)
   return present[index]
 end
 
---- The installed programs that read archives with this extension.
+--- The installed programs that read archives with this extension, and take a
+--- password when there is one.
+---@param password string?
 ---@return Tool[]
-function M.readers(ext)
+function M.readers(ext, password)
   local found = {}
   for index, tool in ipairs(M.tools) do
-    if tool.extract and (not tool.reads or tool.reads[ext]) and installed(index, tool) then
+    if
+      tool.extract
+      and (not tool.reads or tool.reads[ext])
+      and (tool.passwords or not password)
+      and installed(index, tool)
+    then
       found[#found + 1] = tool
     end
   end
@@ -232,13 +322,15 @@ function M.readers(ext)
 end
 
 --- The installed programs that write this format, with their arguments.
----@return { cmd: string, args: string[] }[]
-function M.writers(archive, names, format)
+---@param level "fast"|"normal"|"best"|nil
+---@param password string?
+---@return { cmd: string, args: string[], percent: boolean? }[]
+function M.writers(archive, names, format, level, password)
   local found = {}
   for index, tool in ipairs(M.tools) do
-    local args = tool.pack and tool.pack(archive, names, format)
+    local args = tool.pack and tool.pack(archive, names, format, level, password)
     if args and installed(index, tool) then
-      found[#found + 1] = { cmd = tool.cmd, args = args }
+      found[#found + 1] = { cmd = tool.cmd, args = args, percent = tool.percent }
     end
   end
   return found

@@ -27,6 +27,23 @@ const BUNDLED: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "io.github.cicalooo.winrar",
+        &[
+            (
+                "plugin.toml",
+                include_str!("../../plugins/io.github.cicalooo.winrar/plugin.toml"),
+            ),
+            (
+                "main.lua",
+                include_str!("../../plugins/io.github.cicalooo.winrar/main.lua"),
+            ),
+            (
+                "lib/args.lua",
+                include_str!("../../plugins/io.github.cicalooo.winrar/lib/args.lua"),
+            ),
+        ],
+    ),
+    (
         "io.github.leinnan.git",
         &[
             (

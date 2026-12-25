@@ -609,6 +609,8 @@ struct ProcessOptions {
     timeout: Option<Duration>,
     stdin: Option<Vec<u8>>,
     on_line: Option<Function>,
+    /// Whether the percentages the program shows are the job's progress.
+    percent: bool,
     output: Option<OutputFile>,
 }
 
@@ -679,6 +681,7 @@ fn process_options(table: &Table) -> mlua::Result<ProcessOptions> {
         timeout,
         stdin,
         on_line: table.get("on_line")?,
+        percent: table.get::<Option<bool>>("percent")?.unwrap_or_default(),
         output,
     })
 }
@@ -768,6 +771,14 @@ fn run_command(
             callback_error = Some(error);
         }
     };
+    let mut on_percent = |percent: u8| {
+        if options.percent
+            && let Ok(services) = services(lua)
+            && let Some(job) = &services.job
+        {
+            job.report(f32::from(percent) / 100.0, None, false);
+        }
+    };
     let result = paused(lua, || {
         child_process::run(
             command,
@@ -777,6 +788,7 @@ fn run_command(
                 stdin: options.stdin.clone(),
                 output_limit: OUTPUT_LIMIT,
                 on_line: Some(&mut on_line),
+                on_percent: Some(&mut on_percent),
             },
         )
     })?;
@@ -963,6 +975,7 @@ fn ffmpeg_table(lua: &Lua) -> mlua::Result<Table> {
                         stdin: None,
                         output_limit: 64 * 1024,
                         on_line: None,
+                        on_percent: None,
                     },
                 )
             })?;
@@ -993,6 +1006,7 @@ fn ffmpeg_table(lua: &Lua) -> mlua::Result<Table> {
                             stdin: None,
                             output_limit: 1024 * 1024,
                             on_line: None,
+                            on_percent: None,
                         },
                     )
                 })?;
@@ -1139,6 +1153,7 @@ fn media_table(lua: &Lua) -> mlua::Result<Table> {
                         stdin: None,
                         output_limit: 1024 * 1024,
                         on_line: None,
+                        on_percent: None,
                     },
                 )
             })?;
