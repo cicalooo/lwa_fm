@@ -271,6 +271,31 @@ fn exists(path: &Path) -> bool {
 
 pub(super) use crate::fs_ops::remove_any;
 
+/// Has `write` make the new item under a temporary name next to `target`, then
+/// renames it over `target`, so a failure or a cancel leaves the old file as
+/// it was.
+fn put_in_place(target: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let dir = target.parent().unwrap_or_else(|| Path::new(""));
+    // Not made from the target's name, which may already be as long as the
+    // disk allows.
+    let name = format!(
+        ".dirfleet-{}-{}.partial",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    );
+    let partial = unique_name(dir, &name, false);
+    let result = write(&partial).and_then(|()| fs::rename(&partial, target));
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+fn wrong_kind() -> io::Error {
+    io::Error::other("a folder and a file can't take each other's place")
+}
+
 /// Best effort: some volumes can't hold every attribute, and the contents
 /// are what matters most.
 #[cfg(target_os = "macos")]
@@ -341,6 +366,17 @@ fn step_aside(
         }
     }
     Ok(at)
+}
+
+/// The path as the disk spells it, so names that differ only in letter case
+/// compare equal where the disk treats them as one.
+fn identity(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether both paths lead to the same item, also through links.
+fn is_same_item(a: &Path, b: &Path) -> bool {
+    a == b || identity(a) == identity(b)
 }
 
 /// Whether `inner` is `outer` or inside it.
@@ -451,10 +487,18 @@ impl Run<'_> {
         }
     }
 
-    /// Where `src` should go inside `dst`, or `None` to skip it.
-    fn target_for(src: &Path, dst: &Path, policy: ConflictPolicy, moving: bool) -> Option<PathBuf> {
+    /// Where `src` should go inside `dst`, or `None` to skip it. `written`
+    /// holds what this operation already put there: the answer to a conflict
+    /// is about older items, so those are never replaced or skipped.
+    fn target_for(
+        src: &Path,
+        dst: &Path,
+        policy: ConflictPolicy,
+        moving: bool,
+        written: &HashSet<PathBuf>,
+    ) -> Option<PathBuf> {
         let name = src.file_name()?.to_string_lossy().into_owned();
-        if src.parent() == Some(dst) {
+        if src.parent().is_some_and(|parent| is_same_item(parent, dst)) {
             // Moving into its own folder does nothing; copying makes "- Copy".
             return (!moving).then(|| copy_name(dst, &name, is_folder(src)));
         }
@@ -462,6 +506,11 @@ impl Run<'_> {
         if !exists(&target) {
             return Some(target);
         }
+        let policy = if written.contains(&identity(&target)) {
+            ConflictPolicy::KeepBoth
+        } else {
+            policy
+        };
         match policy {
             ConflictPolicy::Replace => Some(target),
             ConflictPolicy::Skip => None,
@@ -484,6 +533,7 @@ impl Run<'_> {
         };
         self.in_bytes = !moving;
         let mut moved = Vec::new();
+        let mut written = HashSet::new();
         for src in srcs {
             if self.cancelled() {
                 break;
@@ -496,7 +546,7 @@ impl Run<'_> {
                 ));
                 continue;
             }
-            let Some(target) = Self::target_for(src, dst, policy, moving) else {
+            let Some(target) = Self::target_for(src, dst, policy, moving, &written) else {
                 continue;
             };
             let replacing = exists(&target);
@@ -506,6 +556,7 @@ impl Run<'_> {
             } else {
                 self.copy_item(src, &target)
             };
+            written.insert(identity(&target));
             match result {
                 Ok(()) if moving => {
                     self.done += 1;
@@ -608,19 +659,26 @@ impl Run<'_> {
             self.progress(src, false);
             return Ok(());
         }
+        let replacing = exists(target);
+        // Two links to one place are separate items.
+        let both_links = src.is_symlink() && target.is_symlink();
+        if replacing && !both_links && is_same_item(src, target) {
+            return Err(io::Error::other("this is the item it would replace"));
+        }
         // Links are copied as links, so bundles keep `Versions/Current` and
         // the like instead of growing duplicate trees.
         #[cfg(unix)]
         if fs::symlink_metadata(src)?.file_type().is_symlink() {
-            if exists(target) {
-                remove_any(target)?;
+            if replacing && target.symlink_metadata()?.is_dir() {
+                return Err(wrong_kind());
             }
-            return std::os::unix::fs::symlink(fs::read_link(src)?, target);
+            let link = fs::read_link(src)?;
+            return put_in_place(target, |partial| std::os::unix::fs::symlink(link, partial));
         }
         let meta = fs::metadata(src)?;
         if meta.is_dir() {
-            if exists(target) && !is_dir(target) {
-                fs::remove_file(target)?;
+            if replacing && !is_dir(target) {
+                return Err(wrong_kind());
             }
             fs::create_dir_all(target)?;
             for entry in fs::read_dir(src)? {
@@ -631,18 +689,22 @@ impl Run<'_> {
             #[cfg(target_os = "macos")]
             copy_metadata(src, target);
             fs::set_permissions(target, meta.permissions())
+        } else if !meta.is_file() {
+            // Reading a pipe or a device can block forever.
+            Err(io::Error::other(
+                "pipes, sockets and devices can't be copied",
+            ))
+        } else if is_dir(target) {
+            Err(wrong_kind())
         } else {
-            if is_dir(target) {
-                fs::remove_dir_all(target)?;
-            }
             self.copy_file(src, target, &meta)
         }
     }
 
     fn copy_file(&mut self, src: &Path, target: &Path, meta: &fs::Metadata) -> io::Result<()> {
-        let result = (|| {
-            let mut reader = File::open(src)?;
-            let mut writer = File::create(target)?;
+        let mut reader = File::open(src)?;
+        put_in_place(target, |partial| {
+            let mut writer = File::create_new(partial)?;
             let mut buffer =
                 vec![0; CHUNK.min(usize::try_from(meta.len()).unwrap_or(CHUNK).max(1))];
             // What was read, to compare with what ends up written.
@@ -671,17 +733,12 @@ impl Run<'_> {
             }
             drop(writer);
             if let Some(sum) = read_sum {
-                self.verify_copy(src, target, &sum.finalize())?;
+                self.verify_copy(src, partial, &sum.finalize())?;
             }
             #[cfg(target_os = "macos")]
-            copy_metadata(src, target);
-            fs::set_permissions(target, meta.permissions())
-        })();
-        if result.is_err() {
-            // Don't leave a partial copy behind.
-            let _ = fs::remove_file(target);
-        }
-        result
+            copy_metadata(src, partial);
+            fs::set_permissions(partial, meta.permissions())
+        })
     }
 
     /// Reads the copy at `target` back and compares it with what was read

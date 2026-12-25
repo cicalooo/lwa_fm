@@ -60,7 +60,8 @@ pub struct TrashKey {
 /// What to do when a target name already exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ConflictPolicy {
-    /// Overwrite files; merge folders into the existing folder.
+    /// Overwrite files; merge folders into the existing folder. A folder never
+    /// gives way to a file, nor a file to a folder.
     Replace,
     /// Leave the existing item alone and skip the source.
     Skip,
