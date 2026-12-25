@@ -50,7 +50,7 @@ While any modal window is open, animated previews stop in every window: `request
 
 ## Getting FFmpeg
 
-`find_tool` looks for each tool next to the executable, then in the app's data folder (`ffmpeg_install::managed_dir`, e.g. `%LOCALAPPDATA%\leinnan\dirfleet\data\ffmpeg`), then on `PATH`. When FFmpeg is missing, it is downloaded once per session into the data folder, with a toast while it runs. The Windows build (gyan.dev) publishes a SHA-256 next to the archive; a mismatch discards the download. Other providers publish no SHA-256, so those downloads are installed unverified (and logged).
+`find_tool` looks for each tool next to the executable, then in the app's data folder (`ffmpeg_install::managed_dir`, e.g. `%LOCALAPPDATA%\leinnan\dirfleet\data\ffmpeg`), then on `PATH`. When FFmpeg is missing, it is downloaded once per session into the data folder, with a toast while it runs. The Windows (gyan.dev) and Linux (BtbN) builds publish a SHA-256: a mismatch discards the download, and a checksum that can't be read stops it. The macOS providers publish none, so those downloads are installed unverified (and logged).
 
 ## Measurements and defaults
 
