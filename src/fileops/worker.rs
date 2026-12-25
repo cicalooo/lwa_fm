@@ -354,6 +354,8 @@ pub fn execute(
         affected: BTreeSet::new(),
         created: Vec::new(),
         checksums: None,
+        #[cfg(target_os = "linux")]
+        behind: super::write_behind::WriteBehind::default(),
     };
     let trash_changed = op.changes_trash();
     let undo = run.op(op.on_disk());
@@ -390,6 +392,10 @@ struct Run<'a> {
     affected: BTreeSet<PathBuf>,
     created: Vec<PathBuf>,
     checksums: Option<Checksums>,
+    // shortcut: Linux only, other systems need calls of their own when copies
+    // to network folders hang at the end there too.
+    #[cfg(target_os = "linux")]
+    behind: super::write_behind::WriteBehind,
 }
 
 /// `path` the way listings spell it; see [`crate::helper::on_disk`].
@@ -1032,6 +1038,8 @@ impl Run<'_> {
             } else {
                 let size = usize::try_from(meta.len()).unwrap_or(CHUNK);
                 let mut buffer = vec![0; size.clamp(1, CHUNK)];
+                #[cfg(target_os = "linux")]
+                self.behind.next_file();
                 loop {
                     self.go_on()?;
                     let read = reader.read(&mut buffer)?;
@@ -1039,6 +1047,8 @@ impl Run<'_> {
                         break;
                     }
                     writer.write_all(&buffer[..read])?;
+                    #[cfg(target_os = "linux")]
+                    self.behind.wrote(&writer, read as u64)?;
                     self.done += read as u64;
                     self.progress(src, false);
                 }
@@ -1046,6 +1056,9 @@ impl Run<'_> {
             #[cfg(target_os = "macos")]
             copy_metadata(src, part);
             attributes::copy_file_details(src, &reader, part, &writer, meta);
+            // A move removes the original next, so it has to be there.
+            #[cfg(target_os = "linux")]
+            super::write_behind::close(writer)?;
             Ok(())
         })
     }

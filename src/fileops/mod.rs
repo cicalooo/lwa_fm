@@ -12,6 +12,8 @@ mod naming;
 pub mod trash_bin;
 pub mod volume;
 mod worker;
+#[cfg(target_os = "linux")]
+mod write_behind;
 
 pub use naming::{copy_name, is_respelling, unique_name, validate_name};
 pub use worker::{Checksums, FileOpEvent, Outcome, Worker, exists, put_in_place};

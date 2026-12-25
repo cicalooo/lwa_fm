@@ -3,7 +3,7 @@
 
 use super::App;
 use super::commands::ActionToPerform;
-use super::file_ops::FileOps;
+use super::file_ops::{FileOps, FinishedOp};
 use super::keymap::Command;
 use super::ui;
 use egui::{Context, Ui};
@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 /// An operation that takes this long asks for attention when it finishes
 /// while another app is in front.
 const LONG_OP: Duration = Duration::from_secs(10);
+/// A copy that gets nowhere for this long waits for the disk or the network,
+/// so the last speed and time left no longer hold.
+const STALLED: Duration = Duration::from_secs(5);
+const LIST_WIDTH: f32 = 280.0;
+/// About seven finished operations; the rest are a scroll away.
+const RECENT_HEIGHT: f32 = 280.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpState {
@@ -35,6 +41,8 @@ pub struct RunningOp {
     pub bytes: Option<(u64, u64)>,
     speed: Speed,
     since: Instant,
+    /// When the last progress was made.
+    moved: Instant,
 }
 
 impl RunningOp {
@@ -48,6 +56,7 @@ impl RunningOp {
             bytes: None,
             speed: Speed::default(),
             since: Instant::now(),
+            moved: Instant::now(),
         }
     }
 
@@ -55,6 +64,7 @@ impl RunningOp {
         self.fraction = fraction;
         self.current = current;
         self.bytes = bytes;
+        self.moved = Instant::now();
         if let Some((done, _)) = bytes {
             self.speed.update(done, Instant::now());
         }
@@ -67,6 +77,11 @@ impl RunningOp {
             OpState::Running
         };
         self.speed = Speed::default();
+        self.moved = Instant::now();
+    }
+
+    fn stalled(&self) -> bool {
+        self.state == OpState::Running && self.bytes.is_some() && self.moved.elapsed() >= STALLED
     }
 
     /// Whether it ran long enough that the user may be doing something else.
@@ -84,6 +99,7 @@ impl RunningOp {
         match self.state {
             OpState::Waiting => Some("waiting".to_owned()),
             OpState::Paused => Some("paused".to_owned()),
+            OpState::Running if self.stalled() => Some("waiting for the disk".to_owned()),
             OpState::Running => self.time_left().map(|left| duration_left(left.as_secs())),
         }
     }
@@ -96,6 +112,7 @@ impl RunningOp {
             parts.push(format!("{} of {}", format_bytes(done), format_bytes(total)));
         }
         if self.state == OpState::Running
+            && !self.stalled()
             && let Some(speed) = self.speed.per_second
         {
             parts.push(format!("{}/s", format_bytes(speed as u64)));
@@ -186,6 +203,42 @@ fn op_buttons(ui: &mut Ui, op: &RunningOp) -> Option<OpRequest> {
     request
 }
 
+/// A line of small, quiet text, cut short where it doesn't fit.
+fn caption(ui: &mut Ui, text: &str, hover: &str) {
+    if !text.is_empty() {
+        let text = egui::RichText::new(text).small().weak();
+        let label = egui::Label::new(text).truncate();
+        ui.add(label.show_tooltip_when_elided(false))
+            .on_hover_text(hover);
+    }
+}
+
+/// What was done, with when it was and what went wrong below it.
+fn finished_row(ui: &mut Ui, op: &FinishedOp) {
+    let palette = ui::Palette::of(ui);
+    let (icon, color) = if !op.errors.is_empty() {
+        (Icon::CircleAlert, ui.visuals().error_fg_color)
+    } else if op.cancelled {
+        (Icon::CircleSlash, palette.text_weak)
+    } else {
+        (Icon::CircleCheck, palette.success)
+    };
+    ui.horizontal_top(|ui| {
+        ui.label(ui::glyph(icon).color(color));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.add(egui::Label::new(&op.message).truncate());
+            let ago = ago(op.when);
+            if let Some(error) = op.errors.first() {
+                caption(ui, &format!("{ago} · {error}"), &op.errors.join("\n"));
+            } else {
+                caption(ui, &ago, &ago);
+            }
+        });
+    });
+    ui.add_space(3.0);
+}
+
 impl FileOps {
     fn request(&mut self, request: OpRequest) {
         match request {
@@ -223,56 +276,41 @@ impl FileOps {
     /// what Undo would do.
     fn activity_list(&self, ui: &mut Ui) -> Option<OpRequest> {
         let mut request = None;
-        ui.set_min_width(320.0);
+        ui.set_width(LIST_WIDTH.min(ui.ctx().content_rect().width() - 32.0));
         if !self.running.is_empty() {
-            ui.strong("In progress");
+            ui::section(ui, "In progress");
             for op in &self.running {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(&op.description);
-                        ui.add(egui::ProgressBar::new(op.fraction).desired_width(240.0));
-                        let details = op.details();
-                        if !details.is_empty() {
-                            ui.weak(details);
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 0.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
                         ui.push_id(op.id, |ui| request = op_buttons(ui, op).or(request));
-                    });
-                });
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(&op.description).truncate());
+                            ui.add(egui::ProgressBar::new(op.fraction).desired_height(6.0));
+                            let details = op.details();
+                            caption(ui, &details, &details);
+                        });
+                    },
+                );
             }
         }
         if !self.finished.is_empty() {
-            if !self.running.is_empty() {
-                ui.separator();
-            }
-            ui.strong("Recent activity");
-        }
-        for op in self.finished.iter().rev() {
-            ui.horizontal(|ui| {
-                let (mark, color) = if !op.errors.is_empty() {
-                    ("✗", ui.visuals().error_fg_color)
-                } else if op.cancelled {
-                    ("–", ui.visuals().weak_text_color())
-                } else {
-                    ("✓", ui::Palette::of(ui).accent)
-                };
-                ui.colored_label(color, mark);
-                let label = ui.label(&op.message);
-                if !op.errors.is_empty() {
-                    label.on_hover_text(op.errors.join("\n"));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(ago(op.when));
+            ui::section(ui, "Recent activity");
+            egui::ScrollArea::vertical()
+                .max_height(RECENT_HEIGHT)
+                .show(ui, |ui| {
+                    for op in self.finished.iter().rev() {
+                        finished_row(ui, op);
+                    }
                 });
-            });
         }
         if let Some(next) = self.undo.peek_undo() {
             ui.separator();
-            if ui
-                .button(format!("Undo {} (Ctrl+Z)", next.label()))
-                .clicked()
-            {
+            let undo = egui::Button::new(format!("Undo {}", next.label()))
+                .shortcut_text("Ctrl+Z")
+                .truncate();
+            if ui.add(undo).clicked() {
                 ActionToPerform::RunCommand(Command::Undo).schedule();
                 ui.close();
             }
@@ -300,6 +338,8 @@ impl FileOps {
             .find(|op| op.state == OpState::Running)
             .or_else(|| self.running.first());
         if let Some(op) = shown {
+            // A copy that hangs reports nothing, which has to show too.
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
             ui.separator();
             let details = op.details();
             let lines = [&op.description, &op.current, &details];
@@ -447,6 +487,20 @@ mod tests {
         let known = speed.per_second;
         speed.update(90 * mb, start + Duration::from_millis(2100));
         assert_eq!(speed.per_second, known);
+    }
+
+    #[test]
+    fn a_copy_that_hangs_shows_no_old_speed() {
+        let mut op = RunningOp::new(1, "Copying".to_owned());
+        op.state = OpState::Running;
+        op.update(0.5, "a".to_owned(), Some((50, 100)));
+        op.speed.per_second = Some(10.0);
+        assert_eq!(op.status().as_deref(), Some("5 s left"));
+        op.moved = Instant::now().checked_sub(STALLED).expect("time");
+        assert_eq!(op.status().as_deref(), Some("waiting for the disk"));
+        assert!(!op.details().contains("/s"), "{}", op.details());
+        op.update(0.6, "a".to_owned(), Some((60, 100)));
+        assert_eq!(op.status().as_deref(), Some("4 s left"));
     }
 
     #[test]

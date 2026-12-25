@@ -393,6 +393,50 @@ fn items_go_to_the_other_pane() {
 }
 
 #[test]
+fn the_activity_list_stays_narrow() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("activity", &["a.txt"]);
+    let long = "Copied 1 item to A Folder With A Very Long Name That Goes On And On And On";
+    for (message, errors) in [
+        ("Copied 3 items to Movies", Vec::new()),
+        (long, Vec::new()),
+        (
+            "Copied 1 item to TV",
+            vec!["a.mkv: no space left".to_owned()],
+        ),
+    ] {
+        let finished = &mut session.harness.state_mut().file_ops.finished;
+        finished.push_back(file_ops::FinishedOp {
+            message: message.to_owned(),
+            errors,
+            cancelled: false,
+            when: std::time::Instant::now(),
+        });
+    }
+    let mut op = activity::RunningOp::new(999, format!("{long} And On"));
+    op.update(0.5, "a.mkv".to_owned(), Some((500_000, 1_000_000)));
+    session.harness.state_mut().file_ops.running.push(op);
+    settle(&mut session.harness);
+    session.click("Activity");
+    let window = session.harness.ctx.content_rect();
+    let rect = |label: &str| session.harness.get_by_label(label).rect();
+    let (title, short, cut) = (
+        rect("RECENT ACTIVITY"),
+        rect("Copied 3 items to Movies"),
+        rect(long),
+    );
+    let error = rect("just now · a.mkv: no space left");
+    assert!(title.top() > rect("IN PROGRESS").bottom());
+    for row in [short, cut, error] {
+        assert!(row.left() > title.left(), "beside its icon: {row:?}");
+        assert!(row.right() <= title.left() + 290.0, "too wide: {row:?}");
+        assert!(window.contains_rect(row), "outside the window: {row:?}");
+    }
+    assert!(cut.height() < short.height() * 1.5, "on one line: {cut:?}");
+    session.harness.state_mut().file_ops.running.clear();
+}
+
+#[test]
 fn closing_waits_for_file_operations() {
     let _guard = egui_mev_test::snapshot_lock();
     let mut session = Session::new("quit", &["a.txt"]);
