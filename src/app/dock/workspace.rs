@@ -297,22 +297,24 @@ impl Workspace {
         self.set_current_window(self.current);
     }
 
-    /// The main window was asked to close while others are open: it takes
-    /// over the first other window's tabs and that window closes instead,
-    /// so the app keeps running. Returns false when no other window exists.
-    pub fn adopt_into_main(&mut self) -> bool {
+    /// The main window was asked to close while others are open: the first of
+    /// those becomes the main one, so the app keeps running. Returns the id
+    /// it had, whose OS window has to become the main one too, or `None` when
+    /// no other window exists.
+    pub fn adopt_into_main(&mut self) -> Option<WindowId> {
         if self.windows.len() < 2 {
-            return false;
+            return None;
         }
-        let other = self.windows.remove(1);
-        let main = std::mem::replace(&mut self.windows[0].dock_state, other.dock_state);
-        for (_, tab) in main.iter_all_tabs() {
-            self.retire(*tab);
+        let mut other = self.windows.remove(1);
+        let id = std::mem::replace(&mut other.id, WindowId::MAIN);
+        // Sent again, in case the main window's own was on its way.
+        other.last_title.clear();
+        let main = std::mem::replace(&mut self.windows[0], other);
+        for tab in main.tab_ids() {
+            self.retire(tab);
         }
-        self.windows[0].sidebar_overlay = other.sidebar_overlay;
-        self.windows[0].inspector_overlay = other.inspector_overlay;
         self.set_current_window(self.current);
-        true
+        Some(id)
     }
 
     /// Takes a tab out of whichever layout shows it, keeping its data.
@@ -407,8 +409,16 @@ impl Workspace {
     /// Re-maps each tab's selected rows after its rows were re-sorted,
     /// filtered or reloaded, so the selection keeps pointing at the same files.
     pub(crate) fn reconcile_selection(&mut self) {
-        for tab in self.tabs.values_mut() {
-            tab.reconcile_selection();
+        for window in &self.windows {
+            // What a tab asks for, such as a name for its new folder, belongs
+            // in its own window and not in the one being drawn.
+            crate::app::commands::in_window(window.id, || {
+                for id in window.tab_ids() {
+                    if let Some(tab) = self.tabs.get_mut(&id) {
+                        tab.reconcile_selection();
+                    }
+                }
+            });
         }
     }
     fn remember_selection(&mut self) {
@@ -932,13 +942,13 @@ mod tests {
         let (a, b) = (tab("src"), tab("src/app"));
         let (a_id, b_id) = (a.id, b.id);
         let mut workspace = Workspace::from_tabs(vec![a, b]);
-        workspace.new_window(vec![b_id], None);
+        let second = workspace.new_window(vec![b_id], None);
         drain();
-        assert!(workspace.adopt_into_main());
+        assert_eq!(workspace.adopt_into_main(), Some(second));
         assert_eq!(workspace.window_ids(), vec![WindowId::MAIN]);
         assert_eq!(workspace.get_tab_ids(), vec![b_id]);
         assert!(workspace.get_tab_by_id(a_id).is_none());
-        assert!(!workspace.adopt_into_main());
+        assert_eq!(workspace.adopt_into_main(), None);
     }
 
     #[test]

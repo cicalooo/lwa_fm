@@ -1,8 +1,8 @@
 //! Renaming one item, in place over its name when it is on screen.
 
 use super::App;
-use super::commands::{ActionToPerform, ModalWindow};
-use super::dock::TabData;
+use super::commands::{ActionToPerform, ModalWindow, in_window};
+use super::dock::{TabData, WindowId};
 use super::file_ops::{AfterOp, escape_pressed};
 use super::ui::{self, DialogButton};
 use crate::fileops::{self, FileOp, display_name};
@@ -45,7 +45,61 @@ impl App {
     /// Whether the open dialog is the field over an item's name, which the
     /// rest of the window stays readable around.
     pub(crate) fn renaming_in_place(&mut self) -> bool {
+        let current = self.tabs.current_window();
+        if self.modal_window.is_some_and(|window| window != current) {
+            return self.renaming_elsewhere().is_some();
+        }
         self.display_modal == Some(ModalWindow::Rename) && self.rename_place().is_some()
+    }
+
+    /// The other window where an item is being renamed in place, when the new
+    /// name can be used.
+    fn renaming_elsewhere(&mut self) -> Option<WindowId> {
+        let current = self.tabs.current_window();
+        let window = self.modal_window.filter(|&window| window != current)?;
+        let state = self.rename.as_ref()?;
+        let original = display_name(&state.path);
+        if self.display_modal != Some(ModalWindow::Rename)
+            || rename_error(&state.path, &original, &state.name).is_some()
+        {
+            return None;
+        }
+        self.tabs.set_current_window(window);
+        let in_place = self.rename_place().is_some();
+        self.tabs.set_current_window(current);
+        in_place.then_some(window)
+    }
+
+    /// Using this window ends a rename in another one, as a click elsewhere
+    /// in that one does.
+    pub(crate) fn end_rename_elsewhere(&mut self, ctx: &Context) {
+        let used = ctx.input(|input| {
+            input.pointer.any_pressed()
+                || input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+        });
+        if !used {
+            return;
+        }
+        let Some(window) = self.renaming_elsewhere() else {
+            return;
+        };
+        let current = self.tabs.current_window();
+        self.tabs.set_current_window(window);
+        in_window(window, || {
+            if let Some(state) = self.rename.take()
+                && state.name != display_name(&state.path)
+            {
+                let to = state.path.with_file_name(&state.name);
+                let from = state.path;
+                self.submit_file_op(ctx, FileOp::Rename { from, to }, AfterOp::Select);
+            }
+            self.handle_action(ctx, ActionToPerform::CloseActiveModalWindow);
+        });
+        self.modal_window = None;
+        self.tabs.set_current_window(current);
     }
 
     /// Where the name of the item being renamed is drawn, if it is on screen.

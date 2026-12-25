@@ -103,9 +103,17 @@ pub fn init(display_ptr: *mut c_void, main_surface_ptr: Option<*mut c_void>, ctx
     });
 }
 
-/// Records the currently open windows and prunes closed mappings.
-pub fn sync_windows(windows: &[WindowId]) {
+/// Records the currently open windows and prunes closed mappings. The main
+/// window's surface changes when it goes on in the OS window of another.
+pub fn sync_windows(windows: &[WindowId], main_surface: Option<*mut c_void>) {
     let mut map = surfaces().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(main_id) = main_surface.and_then(surface_id_from_ptr)
+        && let Some(old) = map.main_surface.replace(main_id)
+        && old != main_id
+    {
+        // Another window may get the old surface's id.
+        map.by_surface.remove(&old);
+    }
     map.open_windows.clear();
     map.open_windows.extend_from_slice(windows);
     map.by_surface.retain(|_, id| windows.contains(id));

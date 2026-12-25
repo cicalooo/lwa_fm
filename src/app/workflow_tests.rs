@@ -1,9 +1,9 @@
 //! Everyday work through the real app loop, on real folders: jumping to
 //! names, renaming in place, conflicts, links and panes.
 
-use super::ui_tests::{app_loop_harness, settle, wait};
+use super::ui_tests::{app_loop_harness, settle, shown_window, wait};
 use super::*;
-use super::{commands::ModalWindow, dock::TabData, dock::Workspace};
+use super::{commands::ModalWindow, dock::TabData, dock::WindowId, dock::Workspace};
 use egui::{Event, Key, Modifiers};
 use egui_kittest::{Harness, kittest::Queryable as _};
 
@@ -126,6 +126,23 @@ impl Session {
 
     fn click(&mut self, label: &str) {
         self.harness.get_by_label(label).click();
+        settle(&mut self.harness);
+    }
+
+    /// Opens a second window at the folder `name` and draws that one.
+    fn open_window(&mut self, name: &str) -> WindowId {
+        let folder = self.base.join(name);
+        let id = self.harness.state_mut().tabs.open_window_at(&folder);
+        self.show_window(id);
+        self.loaded();
+        id
+    }
+
+    fn show_window(&mut self, id: WindowId) {
+        self.harness
+            .ctx
+            .data_mut(|data| data.insert_temp(shown_window(), id));
+        self.harness.state_mut().tabs.set_current_window(id);
         settle(&mut self.harness);
     }
 
@@ -390,6 +407,94 @@ fn items_go_to_the_other_pane() {
     assert_eq!(session.names(), ["a.txt"]);
     assert_eq!(session.read("right/a.txt"), "left/a.txt");
     assert_eq!(session.read("right/b.txt"), "left/b.txt");
+}
+
+#[test]
+fn a_new_folder_is_named_in_the_window_it_was_made_in() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("two_new", &["a.txt", "other/b.txt"]);
+    let other = session.open_window("other");
+    let ctx = session.harness.ctx.clone();
+    session.harness.state_mut().new_item(&ctx, true);
+    // The main window is drawn first, also when it has nothing to do with it.
+    session
+        .harness
+        .ctx
+        .data_mut(|data| data.insert_temp(shown_window(), WindowId::MAIN));
+    wait(&mut session.harness, "the name field", |harness| {
+        harness.state().display_modal == Some(ModalWindow::Rename)
+    });
+    assert_eq!(session.harness.state().modal_window, Some(other));
+    session.show_window(other);
+    session.fill_in("named");
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    assert!(session.base.join("other/named").is_dir());
+}
+
+#[test]
+fn using_another_window_ends_a_rename_and_starts_its_own() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("two_rename", &["a.txt", "other/b.txt"]);
+    let other = session.open_window("other");
+    session.select(&["b.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    assert_eq!(session.harness.state().modal_window, Some(other));
+    session.fill_in("done");
+
+    session.show_window(WindowId::MAIN);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename), "only looked at");
+    session.select(&["a.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename));
+    assert_eq!(session.harness.state().modal_window, Some(WindowId::MAIN));
+    session.fill_in("mine");
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    assert_eq!(session.read("other/done.txt"), "other/b.txt");
+    assert_eq!(session.read("mine.txt"), "a.txt");
+    assert_eq!(session.modal(), None);
+}
+
+#[test]
+fn a_dialog_closes_with_its_window() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("two_close", &["a.txt", "other/b.txt"]);
+    let other = session.open_window("other");
+    session.select(&["b.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    let ctx = session.harness.ctx.clone();
+    session.harness.state_mut().close_window(&ctx, other);
+    session.show_window(WindowId::MAIN);
+    assert_eq!(session.modal(), None, "or the main window would be stuck");
+    session.select(&["a.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    assert_eq!(session.harness.state().modal_window, Some(WindowId::MAIN));
+}
+
+#[test]
+fn closing_the_main_window_keeps_the_others_as_they_are() {
+    let _guard = egui_mev_test::snapshot_lock();
+    let mut session = Session::new("two_main", &["a.txt", "one/b.txt", "two/c.txt"]);
+    let one = session.open_window("one");
+    session.open_window("two");
+    session.show_window(one);
+    session.select(&["b.txt"]);
+    session.press(Modifiers::NONE, Key::F2);
+    let ctx = session.harness.ctx.clone();
+    let app = session.harness.state_mut();
+    app.focused_window = one;
+    // The window that is taken over is what the screen keeps showing.
+    assert_eq!(app.close_main_window(&ctx), Some(one));
+    assert_eq!(app.focused_window, WindowId::MAIN);
+    assert_eq!(app.tabs.window_ids().len(), 2);
+    session.show_window(WindowId::MAIN);
+    assert_eq!(session.names(), ["b.txt"]);
+    assert_eq!(session.modal(), Some(ModalWindow::Rename), "still open");
+    session.fill_in("kept");
+    session.press(Modifiers::NONE, Key::Enter);
+    session.loaded();
+    assert_eq!(session.read("one/kept.txt"), "one/b.txt");
 }
 
 #[test]

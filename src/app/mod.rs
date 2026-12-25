@@ -695,17 +695,15 @@ impl App {
         crate::watcher::set_repaint_context(&cc.egui_ctx);
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
+            use raw_window_handle::HasDisplayHandle as _;
             if let Ok(handle) = cc.display_handle()
                 && let raw_window_handle::RawDisplayHandle::Wayland(wl) = handle.as_raw()
             {
-                let main_surface = cc.window_handle().ok().and_then(|win| match win.as_raw() {
-                    raw_window_handle::RawWindowHandle::Wayland(surface) => {
-                        Some(surface.surface.as_ptr())
-                    }
-                    _ => None,
-                });
-                crate::wayland_dnd::init(wl.display.as_ptr(), main_surface, cc.egui_ctx.clone());
+                crate::wayland_dnd::init(
+                    wl.display.as_ptr(),
+                    wayland_surface(cc),
+                    cc.egui_ctx.clone(),
+                );
             }
         }
 
@@ -1321,7 +1319,11 @@ impl App {
                 self.drop_transfer(ctx, srcs, dst, moving);
             }
             ActionToPerform::DropToTrash(paths) => self.drop_to_trash(ctx, paths),
-            ActionToPerform::BeginRename(path) => self.begin_rename(path),
+            // Not while the user is busy with a dialog in another window.
+            ActionToPerform::BeginRename(path) if self.display_modal.is_none() => {
+                self.begin_rename(path);
+            }
+            ActionToPerform::BeginRename(_) => {}
             ActionToPerform::PasteInto(folder) => self.paste_into(ctx, folder),
             ActionToPerform::NewFromTemplate { template, parent } => {
                 self.new_from_template(ctx, template, parent);
@@ -1659,6 +1661,7 @@ impl App {
             self.tabs.window_mut().last_title.clone_from(&title);
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
         }
+        self.end_rename_elsewhere(&ctx);
         commands::in_window(id, || {
             keymap::text_clipboard_keys(&ctx, self.display_modal.is_some());
             if self.display_modal.is_none() {
@@ -1677,6 +1680,38 @@ impl App {
         if self.focused_window == id {
             Self::drag_badge(&ctx);
             show_toasts(&ctx);
+        }
+    }
+
+    /// Closes a window other than the main one.
+    fn close_window(&mut self, ctx: &egui::Context, id: WindowId) {
+        self.close_dialog_of(ctx, id);
+        self.tabs.close_window(id);
+    }
+
+    /// Closes the main window while others are open. Another one becomes the
+    /// main window; returns the id it had, or `None` when there is none.
+    fn close_main_window(&mut self, ctx: &egui::Context) -> Option<WindowId> {
+        if self.tabs.window_ids().len() < 2 {
+            return None;
+        }
+        self.close_dialog_of(ctx, WindowId::MAIN);
+        let other = self.tabs.adopt_into_main()?;
+        if self.focused_window == other {
+            self.focused_window = WindowId::MAIN;
+        }
+        if self.modal_window == Some(other) {
+            self.modal_window = Some(WindowId::MAIN);
+        }
+        Some(other)
+    }
+
+    /// Closes the open dialog when it is in window `id`, which is closing:
+    /// it would keep every other window waiting for an answer.
+    fn close_dialog_of(&mut self, ctx: &egui::Context, id: WindowId) {
+        if self.display_modal.is_some() && self.modal_window == Some(id) {
+            self.handle_action(ctx, ActionToPerform::CloseActiveModalWindow);
+            self.modal_window = None;
         }
     }
 
@@ -1704,7 +1739,7 @@ impl App {
                 self.tabs.set_current_window(id);
                 self.render_window(ui);
                 if ui.input(|i| i.viewport().close_requested()) {
-                    self.tabs.close_window(id);
+                    self.close_window(ui.ctx(), id);
                 }
             });
         }
@@ -1718,6 +1753,17 @@ static WINDOW_ICON: LazyLock<std::sync::Arc<egui::IconData>> = LazyLock::new(|| 
         eframe::icon_data::from_png_bytes(crate::consts::WINDOW_ICON_PNG).unwrap_or_default(),
     )
 });
+
+/// The `wl_surface` of the main window, on Wayland.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn wayland_surface(
+    window: &impl raw_window_handle::HasWindowHandle,
+) -> Option<*mut std::ffi::c_void> {
+    match window.window_handle().ok()?.as_raw() {
+        raw_window_handle::RawWindowHandle::Wayland(handle) => Some(handle.surface.as_ptr()),
+        _ => None,
+    }
+}
 
 const fn main_window() -> WindowId {
     WindowId::MAIN
@@ -1779,16 +1825,20 @@ impl eframe::App for App {
             .set_active_directory(active_directory.as_deref());
 
         #[cfg(all(unix, not(target_os = "macos")))]
-        crate::wayland_dnd::sync_windows(&self.tabs.window_ids());
+        crate::wayland_dnd::sync_windows(&self.tabs.window_ids(), wayland_surface(frame));
 
         self.tabs.set_current_window(WindowId::MAIN);
         self.render_window(ui);
-        // Closing the main window while others are open keeps the app
-        // running: the main window takes over another window's tabs.
-        if ctx.input(|i| i.viewport().close_requested())
-            && (self.tabs.adopt_into_main() || !self.may_quit())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            // The app ends with its root viewport, so while others are open,
+            // that one goes on in the OS window of another.
+            let other = self.close_main_window(&ctx);
+            if let Some(other) = other {
+                frame.take_over_window(other.viewport());
+            }
+            if other.is_some() || !self.may_quit() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
         }
         self.finish_quit(&ctx);
         #[cfg(windows)]

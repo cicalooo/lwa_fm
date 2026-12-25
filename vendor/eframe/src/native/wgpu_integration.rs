@@ -791,6 +791,7 @@ impl WgpuWinitRunning<'_> {
             viewports,
             painter,
             viewport_from_window,
+            focused_viewport,
             ..
         } = &mut *shared_mut;
 
@@ -803,6 +804,21 @@ impl WgpuWinitRunning<'_> {
         } = full_output;
 
         pending_deltas.append(textures_delta);
+
+        let took_over = viewport_id == ViewportId::ROOT
+            && integration.frame.window_from.take().is_some_and(|child| {
+                take_over_window(
+                    &mut integration.frame,
+                    egui_ctx,
+                    viewports,
+                    painter,
+                    viewport_from_window,
+                    focused_viewport,
+                    child,
+                )
+            });
+        // What was just drawn is for the window that went away.
+        let is_visible = is_visible && !took_over;
 
         remove_viewports_not_in(viewports, painter, viewport_from_window, &viewport_output);
 
@@ -1339,6 +1355,63 @@ fn render_immediate_viewport(
         painter,
         viewport_from_window,
     );
+}
+
+/// DirFleet addition, see [`crate::Frame::take_over_window`]. Returns whether
+/// the root viewport has another window now.
+fn take_over_window(
+    frame: &mut crate::Frame,
+    egui_ctx: &egui::Context,
+    viewports: &mut Viewports,
+    painter: &mut egui_wgpu::winit::Painter,
+    viewport_from_window: &mut HashMap<WindowId, ViewportId>,
+    focused_viewport: &mut Option<ViewportId>,
+    child: ViewportId,
+) -> bool {
+    let Some(window) = viewports
+        .get_mut(&child)
+        .and_then(|viewport| viewport.window.take())
+    else {
+        return false;
+    };
+    viewports.remove(&child);
+
+    // A window can only have one surface, so the old ones go first.
+    let others: ViewportIdSet = viewports
+        .keys()
+        .copied()
+        .filter(|id| *id != ViewportId::ROOT)
+        .collect();
+    painter.gc_viewports(&others);
+    if let Err(err) =
+        pollster::block_on(painter.set_window(ViewportId::ROOT, Some(Arc::clone(&window))))
+    {
+        log::error!("when taking over the window of {child:?}, set_window Error {err}");
+    }
+
+    viewport_from_window.retain(|_, id| others.contains(id));
+    viewport_from_window.insert(window.id(), ViewportId::ROOT);
+    if *focused_viewport == Some(child) {
+        *focused_viewport = Some(ViewportId::ROOT);
+    }
+
+    if let Some(root) = viewports.get_mut(&ViewportId::ROOT) {
+        root.info = ViewportInfo::default();
+        egui_winit::update_viewport_info(&mut root.info, egui_ctx, &window, true);
+        // The state stays, as it owns the clipboard, but not what it knows
+        // about the old window.
+        if let Some(egui_winit) = &mut root.egui_winit {
+            let input = egui_winit.egui_input_mut();
+            input.focused = window.has_focus();
+            input.events.push(egui::Event::PointerGone);
+        }
+        root.window = Some(Arc::clone(&window));
+    }
+    frame.raw_window_handle = window.window_handle().map(|h| h.as_raw());
+    // The last one to hold on to the old window, which closes with this.
+    frame.window = Some(window);
+    egui_ctx.request_repaint_of(ViewportId::ROOT);
+    true
 }
 
 pub(crate) fn remove_viewports_not_in(

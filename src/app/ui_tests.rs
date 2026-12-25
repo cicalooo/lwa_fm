@@ -2261,6 +2261,11 @@ pub fn wait(
 }
 
 /// A harness running the real app loop: queue, plugin workers and modals.
+/// Where [`app_loop_harness`] looks up which window to draw.
+pub fn shown_window() -> egui::Id {
+    egui::Id::unique("shown_window")
+}
+
 pub fn app_loop_harness(app: App) -> Harness<'static, App> {
     Harness::builder()
         .with_size(egui::vec2(1000.0, 700.0))
@@ -2278,7 +2283,11 @@ pub fn app_loop_harness(app: App) -> Harness<'static, App> {
                 app.drain_command_queue(&ctx);
                 app.poll_plugins();
                 // What the app itself draws, so a dialog only appears when
-                // the app would really show it.
+                // the app would really show it. One window at a time, as
+                // embedded ones would share the main window's panel ids.
+                let shown = ctx.data(|data| data.get_temp(shown_window()));
+                app.tabs
+                    .set_current_window(shown.unwrap_or(dock::WindowId::MAIN));
                 app.render_window(root);
                 ctx.request_repaint();
             },

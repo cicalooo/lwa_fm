@@ -739,6 +739,11 @@ pub struct Frame {
     /// taken by the app. See [`Frame::request_activation_token`].
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) activation_token: Option<String>,
+
+    /// The viewport whose window the root viewport takes over after this frame.
+    /// See [`Frame::take_over_window`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) window_from: Option<egui::ViewportId>,
 }
 
 // Implementing `Clone` would violate the guarantees of `HasWindowHandle` and `HasDisplayHandle`.
@@ -781,12 +786,24 @@ impl Frame {
             window: None,
             #[cfg(not(target_arch = "wasm32"))]
             activation_token: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            window_from: None,
             storage: None,
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_render_state: None,
             #[cfg(feature = "wgpu_no_default_features")]
             wgpu_surface_config: None,
         }
+    }
+
+    /// DirFleet addition: closes the root viewport's own window and goes on in
+    /// the window of `child`, which the app stops showing from this frame on.
+    ///
+    /// The app ends with its root viewport, so this is how the first window can
+    /// close while others stay as they are. Only the wgpu backend does it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn take_over_window(&mut self, child: egui::ViewportId) {
+        self.window_from = Some(child);
     }
 
     /// True if you are in a web environment.
